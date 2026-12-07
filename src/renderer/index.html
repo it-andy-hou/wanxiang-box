@@ -19,6 +19,7 @@
     <!-- 远程终端：xterm.js 样式（node_modules 已随 electron-builder 打包） -->
     <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css">
     <link rel="stylesheet" href="css/terminal.css">
+    <link rel="stylesheet" href="css/skills.css">
     <!-- Highlight.js 语法高亮样式 -->
     <link rel="stylesheet" href="lib/atom-one-light.css">
     <!-- Mermaid.js 流程图 -->
@@ -52,10 +53,12 @@
                 <nav class="sidebar-nav">
                     <a href="#" class="nav-item active" data-page="hosts"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg></span><span class="nav-item-text">主机管理</span></a>
                     <a href="#" class="nav-item" data-page="scripts"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg></span><span class="nav-item-text">脚本管理</span></a>
+                    <a href="#" class="nav-item" data-page="skills"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/></svg></span><span class="nav-item-text">技能库</span></a>
                     <a href="#" class="nav-item" data-page="tasks"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg></span><span class="nav-item-text">脚本执行</span></a>
                     <a href="#" class="nav-item" data-page="commands"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></span><span class="nav-item-text">命令执行</span></a>
                     <a href="#" class="nav-item" data-page="terminal"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg></span><span class="nav-item-text">远程终端</span></a>
                     <a href="#" class="nav-item" data-page="fileupload"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></span><span class="nav-item-text">文件上传</span></a>
+                    <a href="#" class="nav-item" data-page="filedownload"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg></span><span class="nav-item-text">文件下载</span></a>
                     <a href="#" class="nav-item" data-page="project-tasks"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M8 13v5"/><path d="M12 13v5"/><path d="M16 13v5"/></svg></span><span class="nav-item-text">工程任务</span></a>
                     <a href="#" class="nav-item" data-page="scheduled"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span><span class="nav-item-text">任务调度</span></a>
                     <a href="#" class="nav-item" data-page="history"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg></span><span class="nav-item-text">任务记录</span></a>
@@ -83,6 +86,10 @@
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
                                 重置
                                 <span id="resetAllBadge" class="reset-all-badge" style="display:none;">0</span>
+                            </button>
+                            <button class="btn btn-secondary" id="hostsRunSkillBtn" title="对勾选的主机运行技能（故障排查 / 巡检）">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/></svg>
+                                运行技能
                             </button>
                             <button class="btn btn-success" id="batchConnectBtn" title="批量测试主机连接（Ping / SSH）">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
@@ -1047,6 +1054,227 @@
                     </div>
                 </div>
 
+                <!-- 文件下载页面 -->
+                <div class="page" id="page-filedownload" style="display: none;">
+                    <div class="page-header">
+                        <h2>文件下载</h2>
+                        <div class="page-actions">
+                            <button class="btn btn-primary" id="fdCreateTaskBtn" title="创建文件下载任务">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                                创建任务
+                            </button>
+                        </div>
+                    </div>
+                    <div class="page-content page-content--scroll">
+                        <div id="fdTaskConfigSection" style="display: none;">
+                            <div class="file-upload-bento-grid">
+                                <!-- 步骤1: 远程路径 -->
+                                <section class="file-upload-bento-item file-upload-bento-step1">
+                                    <div class="file-upload-step-header">
+                                        <span class="file-upload-step-badge">1</span>
+                                        <h3>远程路径 <span style="color: red;">*</span></h3>
+                                    </div>
+                                    <div class="file-upload-step-body">
+                                        <textarea class="form-control" id="fdPatterns" rows="5" spellcheck="false"
+                                            placeholder="一行一个绝对路径，支持通配符和目录，例如：&#10;/var/log/messages&#10;/opt/app/logs/*.log&#10;/data/coredump/"
+                                            style="font-family: var(--font-mono); font-size: 0.875rem; resize: vertical;"></textarea>
+                                        <div class="file-upload-hint-box">
+                                            <span style="color: var(--primary); margin-right: 4px;">ℹ</span>
+                                            通配符支持 <code>*</code> <code>?</code> <code>[0-9]</code>；填目录会递归下载目录内所有文件。单机最多 20000 个文件。
+                                        </div>
+                                        <div style="display: flex; align-items: center; gap: 0.75rem; margin-top: 0.75rem;">
+                                            <button class="btn btn-secondary btn-sm" id="fdPreviewBtn" title="连接所选主机，列出匹配的文件数和大小，不下载">预检</button>
+                                            <span id="fdPreviewSummary" style="font-size: 0.85rem; color: var(--text-muted);"></span>
+                                        </div>
+                                        <div id="fdPreviewResult" style="display: none; margin-top: 0.5rem; max-height: 240px; overflow-y: auto;"></div>
+                                    </div>
+                                </section>
+
+                                <!-- 步骤2: 本地保存 -->
+                                <section class="file-upload-bento-item file-upload-bento-step2">
+                                    <div class="file-upload-step-header">
+                                        <span class="file-upload-step-badge">2</span>
+                                        <h3>本地保存 <span style="color: red;">*</span></h3>
+                                    </div>
+                                    <div class="file-upload-step-body">
+                                        <div style="display: flex; gap: 0.5rem;">
+                                            <input type="text" class="form-control" id="fdSaveDir" readonly placeholder="选择本地保存目录" style="font-family: var(--font-mono); font-size: 0.85rem;">
+                                            <button class="btn btn-secondary btn-sm" id="fdSelectDirBtn" style="flex-shrink: 0;">选择...</button>
+                                        </div>
+                                        <div style="margin-top: 1rem;">
+                                            <label class="file-upload-option-label">归档方式</label>
+                                            <div class="file-upload-option-group">
+                                                <label class="file-upload-radio-label">
+                                                    <input type="radio" name="fdLayout" value="flat" checked>
+                                                    <span>IP/文件名（默认，重名自动加 _2 后缀）</span>
+                                                </label>
+                                                <label class="file-upload-radio-label">
+                                                    <input type="radio" name="fdLayout" value="full">
+                                                    <span>IP/完整远程路径</span>
+                                                </label>
+                                            </div>
+                                        </div>
+                                        <div class="file-upload-hint-box" id="fdLayoutPreview" style="font-family: var(--font-mono); font-size: 0.8rem;"></div>
+                                    </div>
+                                </section>
+
+                                <!-- 步骤3: 传输选项 -->
+                                <section class="file-upload-bento-item file-upload-bento-step3">
+                                    <div class="file-upload-step-header">
+                                        <span class="file-upload-step-badge">3</span>
+                                        <h3>传输选项</h3>
+                                    </div>
+                                    <div class="file-upload-step-body">
+                                        <div class="file-upload-option-group">
+                                            <label class="file-upload-radio-label">
+                                                <input type="checkbox" id="fdUseSudo">
+                                                <span>使用 sudo 读取</span>
+                                            </label>
+                                            <div class="file-upload-option-hint" style="margin: -0.3rem 0 0.4rem 1.4rem;">用于 root 才能读的日志、core 文件。需为登录用户配置免密 sudo（NOPASSWD）</div>
+                                            <label class="file-upload-radio-label">
+                                                <input type="checkbox" id="fdCompress">
+                                                <span>远程先压缩再传（tar.gz）</span>
+                                            </label>
+                                            <div class="file-upload-option-hint" style="margin: -0.3rem 0 0.4rem 1.4rem;">小文件多、日志类文件建议开启；开启后固定按「IP/完整远程路径」归档</div>
+                                        </div>
+                                        <div style="margin-top: 0.75rem; display: flex; align-items: center; gap: 0.5rem;">
+                                            <label for="fdMaxSizeMb" class="file-upload-option-label" style="margin: 0;">单文件上限</label>
+                                            <input type="number" class="form-control" id="fdMaxSizeMb" value="1024" min="0" step="64" style="width: 110px; height: 32px;">
+                                            <span style="font-size: 0.85rem; color: var(--text-muted);">MB，超过则跳过（0 = 不限）</span>
+                                        </div>
+                                    </div>
+                                </section>
+
+                                <!-- 步骤4: 选择主机 -->
+                                <section class="file-upload-bento-item file-upload-bento-step4">
+                                    <div class="file-upload-step-header">
+                                        <span class="file-upload-step-badge">4</span>
+                                        <h3>选择目标主机 <span style="color: red;">*</span></h3>
+                                    </div>
+                                    <div class="file-upload-step-body" style="display: flex; flex-direction: column;">
+                                        <div class="te-host-btns" style="margin-bottom: 0.5rem;">
+                                            <button class="btn btn-secondary btn-sm" id="fdSelectHostsBtn">从主机管理选择</button>
+                                            <button class="btn btn-secondary btn-sm" id="fdClearHostsBtn">清空选择</button>
+                                            <span id="fdSelectedHostsCount" class="te-host-count"></span>
+                                        </div>
+                                        <div id="fdSelectedHostsList" class="te-host-chips" style="flex: 1;">
+                                            <span class="te-host-empty">未选择主机</span>
+                                        </div>
+                                    </div>
+                                </section>
+                            </div>
+
+                            <!-- 执行参数 -->
+                            <div class="card" style="margin-top: 1rem;">
+                                <div class="card-body" style="padding: 0.75rem 1.25rem;">
+                                    <div style="display: flex; align-items: center; gap: 2rem;">
+                                        <label style="font-size: 13px; color: var(--text-muted); white-space: nowrap;">执行参数（可临时覆盖全局设置）</label>
+                                        <div style="display: flex; gap: 1rem; flex: 1;">
+                                            <div style="flex: 1;">
+                                                <label for="fdConcurrency" style="font-size: 12px; color: var(--text-faint);">并发主机数 (1-20)</label>
+                                                <input type="number" class="form-control" id="fdConcurrency" value="5" min="1" max="20" step="1" style="height: 34px;">
+                                            </div>
+                                            <div style="flex: 1;">
+                                                <label for="fdTimeout" style="font-size: 12px; color: var(--text-faint);">停滞超时(秒) ≥ 10</label>
+                                                <input type="number" class="form-control" id="fdTimeout" value="120" min="10" max="3600" step="10" style="height: 34px;">
+                                                <div style="font-size: 11px; color: var(--text-faint); margin-top: 2px;">传输 N 秒无进展才判定失败，不限制总时长</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div style="margin-top: 1rem; display: flex; justify-content: flex-end; gap: 0.75rem;">
+                                <button class="btn btn-secondary" id="fdCancelTaskBtn">取消</button>
+                                <button class="btn btn-success btn-lg" id="fdStartBtn">开始下载</button>
+                                <button class="btn btn-danger btn-lg" id="fdStopBtn" style="display: none;">停止下载</button>
+                            </div>
+
+                            <!-- 执行监控 -->
+                            <div class="card" id="fdMonitorSection" style="display: none; margin-top: 1rem;">
+                                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                                    <h3>下载监控</h3>
+                                    <div style="display: flex; gap: 0.5rem;">
+                                        <button class="btn btn-sm btn-primary" id="fdOpenDirBtn" style="display: none;">打开目录</button>
+                                        <button class="btn btn-sm btn-secondary" id="fdRetryFailedBtn" style="display: none;">重试失败主机</button>
+                                    </div>
+                                </div>
+                                <div class="card-body">
+                                    <div class="progress-section" style="margin-bottom: 1.5rem;">
+                                        <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                                            <span>总体进度</span>
+                                            <span id="fdOverallProgress">0%</span>
+                                        </div>
+                                        <div class="progress-bar">
+                                            <div class="progress-fill" id="fdProgressFill" style="width: 0%;"></div>
+                                        </div>
+                                        <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 1rem; margin-top: 1rem; text-align: center;">
+                                            <div>
+                                                <div style="font-size: 0.875rem; color: var(--text-muted);">主机数</div>
+                                                <div style="font-size: 1.5rem; font-weight: bold;" id="fdTotalCount">0</div>
+                                            </div>
+                                            <div>
+                                                <div style="font-size: 0.875rem; color: var(--text-muted);">成功</div>
+                                                <div style="font-size: 1.5rem; font-weight: bold; color: var(--status-healthy-fg);" id="fdSuccessCount">0</div>
+                                            </div>
+                                            <div>
+                                                <div style="font-size: 0.875rem; color: var(--text-muted);" title="连接正常但没有匹配到文件，或文件全部超限">无文件</div>
+                                                <div style="font-size: 1.5rem; font-weight: bold; color: var(--status-warning-fg);" id="fdEmptyCount">0</div>
+                                            </div>
+                                            <div>
+                                                <div style="font-size: 0.875rem; color: var(--text-muted);">失败</div>
+                                                <div style="font-size: 1.5rem; font-weight: bold; color: var(--status-critical-fg);" id="fdFailedCount">0</div>
+                                            </div>
+                                            <div>
+                                                <div style="font-size: 0.875rem; color: var(--text-muted);">运行时间</div>
+                                                <div style="font-size: 1.5rem; font-weight: bold;" id="fdExecutionTime">00:00</div>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <div style="margin-bottom: 1.5rem;">
+                                        <h4 style="margin-bottom: 0.5rem;">主机传输进度</h4>
+                                        <div id="fdHostProgressList"></div>
+                                    </div>
+
+                                    <div class="log-section">
+                                        <div style="display: flex; justify-content: space-between; margin-bottom: 0.5rem;">
+                                            <h4>实时日志</h4>
+                                            <div style="display: flex; gap: 0.5rem;">
+                                                <button class="btn btn-sm btn-success" id="fdCopyLogBtn">复制日志</button>
+                                                <button class="btn btn-sm btn-secondary" id="fdClearLogBtn">清空日志</button>
+                                            </div>
+                                        </div>
+                                        <div id="fdExecutionLog" style="background: var(--surface-card); color: var(--text-body); padding: 1rem; border-radius: 6px; height: 400px; overflow-y: auto; font-family: var(--font-mono); font-size: 0.875rem; line-height: 1.6;"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 执行历史 -->
+                        <div id="fdTaskHistorySection">
+                            <div class="list-section-header"><h3>执行历史</h3></div>
+                            <div class="table-container">
+                                <table class="table" id="fdTaskHistoryTable">
+                                    <thead>
+                                        <tr>
+                                            <th>任务ID</th>
+                                            <th>任务名称</th>
+                                            <th>远程路径</th>
+                                            <th>目标主机数</th>
+                                            <th>成功/失败</th>
+                                            <th>状态</th>
+                                            <th>创建时间</th>
+                                            <th>操作</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody></tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- 任务调度页面 -->
                 <div class="page" id="page-scheduled" style="display: none;">
                     <div class="page-header">
@@ -1113,6 +1341,7 @@
                                 <option value="script">脚本执行</option>
                                 <option value="command">命令执行</option>
                                 <option value="file">文件上传</option>
+                                <option value="download">文件下载</option>
                                 <option value="project">工程任务</option>
                             </select>
                             <select class="form-control" id="historyStatusFilter" style="min-width: 120px;">
@@ -1151,6 +1380,36 @@
                 </div>
 
                 <!-- AI 请求记录页面 -->
+                <!-- AI 技能包：技能库 -->
+                <div class="page" id="page-skills" style="display: none;">
+                    <div class="page-header">
+                        <h2>技能库</h2>
+                        <div class="page-actions">
+                            <button class="btn btn-secondary" id="skillsRunsBtn" title="查看所有技能的运行记录">运行记录</button>
+                            <button class="btn btn-secondary" id="skillsMoreBtn" title="导入、导出、在外部 AI 中生成">更多 ▾</button>
+                            <button class="btn btn-primary" id="skillsNewBtn" title="用一句话让 AI 生成一个技能">新建技能</button>
+                        </div>
+                    </div>
+                    <div class="toolbar">
+                        <div class="toolbar-left">
+                            <div class="search-bar">
+                                <input type="text" class="form-control" placeholder="搜索技能名称 / 说明 / 标签..." id="skillsSearch">
+                            </div>
+                        </div>
+                        <div class="toolbar-right" style="display: flex; gap: 10px;">
+                            <select class="form-control" id="skillsModeFilter" style="min-width: 110px;">
+                                <option value="">全部模式</option>
+                                <option value="report">报告模式</option>
+                                <option value="check">检查模式</option>
+                            </select>
+                            <select class="form-control" id="skillsTagFilter" style="min-width: 110px;">
+                                <option value="">全部标签</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="page-content" id="skillsContent"></div>
+                </div>
+
                 <div class="page" id="page-ai-logs" style="display: none;">
                     <div class="page-header">
                         <h2>AI 请求记录</h2>
@@ -1180,6 +1439,10 @@
                                 <option value="execution_analysis">执行结果分析</option>
                                 <option value="terminal_analysis">终端输出分析</option>
                                 <option value="generate">脚本生成</option>
+                                <option value="skill_analysis">技能分析</option>
+                                <option value="skill_generate">技能生成</option>
+                                <option value="skill_fix">技能修复</option>
+                                <option value="skill_review">技能审查</option>
                                 <option value="test">测试连接</option>
                             </select>
                             <select class="form-control" id="aiLogsStatusFilter" style="min-width: 120px;">
@@ -1402,6 +1665,7 @@
     <script src="js/terminalPage.js"></script>
     <script src="js/terminalQuickBar.js"></script>
     <script src="js/fileUpload.js"></script>
+    <script src="js/fileDownload.js"></script>
     <script src="js/scheduledTasks.js"></script>
     <script src="js/taskHistory.js"></script>
     <script src="js/aiRequestLogs.js"></script>
@@ -1409,6 +1673,9 @@
 <script src="js/statistics.js"></script>
     <script src="js/projectTaskManagement.js"></script>
     <script src="js/projectTaskExecution.js"></script>
+    <script src="js/skills.js"></script>
+    <script src="js/skillsRun.js"></script>
+    <script src="js/skillsGen.js"></script>
     <script src="js/navigation.js"></script>
     <script src="js/osLogos.js"></script>
     <script src="js/app.js"></script>

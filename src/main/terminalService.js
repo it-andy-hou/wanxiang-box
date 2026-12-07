@@ -38,6 +38,86 @@ const ZMODEM_COOLDOWN_MS = 3000;
 const ZMODEM_TAIL_BYTES = 24;
 
 // ------------------------------------------------------------
+// 当前目录识别与终端内文件传输（docs/requirements/远程终端模块.md 第 15 节）
+// ------------------------------------------------------------
+// 打开 shell 时传入的环境变量名：用于在 /proc 中定位本会话的登录 shell
+const SID_ENV = 'LC_WXBOX_SID';
+const EXEC_TIMEOUT_MS = 8000;
+const TRANSFER_STALL_MS = 120000;       // 连续无字节进展即判定失败（与文件上传页一致）
+const TRANSFER_PROGRESS_MS = 200;       // 进度推送节流
+// OSC 7：ESC ] 7 ; file://host/path (BEL | ESC \)
+const OSC7_RE = /\x1b\]7;file:\/\/[^/\x07\x1b]*(\/[^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+
+/**
+ * 生成在远端 sh 中执行的目录查询脚本，输出：
+ *   H:<家目录>
+ *   P:<shell pid>   （找到时）
+ *   C:<当前目录>    （找到时）
+ * 定位登录 shell 的方式，依次尝试：
+ *   1. 缓存的 pid 仍存活且属于本连接
+ *   2. 环境变量：grep 所有进程 environ 找带会话 id 的进程，取父进程不带该 id 的那个
+ *      （CentOS/RHEL 的 sshd 默认 AcceptEnv 是固定名单，不含自定义 LC_ 变量，此法失效）
+ *   3. 进程树：本查询命令与登录 shell 都是同一个 sshd 会话进程的子进程，
+ *      从 $$ 向上找到 sshd/dropbear 进程，取它的子进程中带终端（tty_nr≠0）的那个
+ */
+function buildCwdScript(sid, cachedPid) {
+    const pid = /^\d+$/.test(String(cachedPid || '')) ? String(cachedPid) : '';
+    // sid 为 UUID，只含 [0-9a-f-]，可安全放入脚本
+    return [
+        `id='${SID_ENV}=${sid}'`,
+        `pid='${pid}'`,
+        'printf "H:%s\\n" "$HOME"',
+        'ppid_of() { sed -n "s/^PPid:[[:space:]]*//p" "/proc/$1/status" 2>/dev/null; }',
+        // 向上找 sshd 会话进程
+        'sp=$$',
+        'while [ -n "$sp" ] && [ "$sp" -gt 1 ] 2>/dev/null; do',
+        '  case "$(cat "/proc/$sp/comm" 2>/dev/null)" in sshd*|dropbear*) break;; esac',
+        '  sp=$(ppid_of "$sp")',
+        'done',
+        '[ -n "$sp" ] && [ "$sp" -gt 1 ] 2>/dev/null || sp=',
+        // 缓存的 pid 仍是本连接的子进程（或仍带会话 id）才沿用
+        'if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then',
+        '  if ! grep -qs "$id" "/proc/$pid/environ" && { [ -z "$sp" ] || [ "$(ppid_of "$pid")" != "$sp" ]; }; then pid=; fi',
+        'else pid=; fi',
+        'if [ -z "$pid" ]; then',
+        '  for f in $(grep -ls "$id" /proc/[0-9]*/environ 2>/dev/null); do',
+        '    p=${f#/proc/}; p=${p%/environ}',
+        '    pp=$(ppid_of "$p")',
+        '    [ -n "$pp" ] && grep -qs "$id" "/proc/$pp/environ" && continue',
+        '    pid=$p; break',
+        '  done',
+        'fi',
+        'if [ -z "$pid" ] && [ -n "$sp" ]; then',
+        // /proc/<pid>/stat 第 4 列为父 pid、第 7 列为 tty_nr；cat 遇到已退出的进程只报错不中断
+        '  pid=$(cat /proc/[0-9]*/stat 2>/dev/null | awk -v pp="$sp" \'$4 == pp && $7 != 0 { print $1; exit }\')',
+        'fi',
+        'if [ -n "$pid" ]; then printf "P:%s\\n" "$pid"; c=$(readlink "/proc/$pid/cwd" 2>/dev/null) && printf "C:%s\\n" "$c"; fi',
+        'exit 0'
+    ].join('\n');
+}
+
+/** 用单引号包裹，供远端 shell 使用 */
+function shQuote(str) {
+    return `'${String(str).replace(/'/g, `'\\''`)}'`;
+}
+
+function backupSuffix() {
+    // 与 sshService.uploadFiles 的备份命名一致：<文件>.bak.YYYY-MM-DD_HH-mm-ss
+    return new Date().toISOString().replace(/[:.]/g, '-').replace('T', '_').substring(0, 19);
+}
+
+/** 本地已存在同名文件时追加序号：a.txt -> a (1).txt */
+function uniqueLocalPath(dir, name) {
+    const ext = path.extname(name);
+    const base = ext ? name.slice(0, -ext.length) : name;
+    let candidate = path.join(dir, name);
+    for (let i = 1; fs.existsSync(candidate) || fs.existsSync(`${candidate}.wxdownload`); i++) {
+        candidate = path.join(dir, `${base} (${i})${ext}`);
+    }
+    return candidate;
+}
+
+// ------------------------------------------------------------
 // 主机指纹（TOFU）：首次连接记录，变化时阻断并询问用户
 // ------------------------------------------------------------
 
@@ -171,6 +251,11 @@ class TerminalSession {
         this.zmodemCooldownUntil = 0;
         this.now = opts.now || Date.now;
 
+        this.osc7Cwd = null;
+        this.shellPid = null;
+        this.homeDir = null;
+        this.transfers = new Map();     // transferId -> { cancel() }
+
         this.connectTimer = null;
         this.pendingPrompts = new Map();
         this.passphrase = undefined;
@@ -272,7 +357,8 @@ class TerminalSession {
         client.on('ready', () => {
             if (this.state === 'closed') return;
             this._clearConnectTimer();
-            client.shell({ term: 'xterm-256color', cols: this.cols, rows: this.rows }, (err, stream) => {
+            // env 用于定位本会话的 shell 进程（sshd 默认 AcceptEnv LANG LC_*；不接受时静默忽略）
+            client.shell({ term: 'xterm-256color', cols: this.cols, rows: this.rows }, { env: { [SID_ENV]: this.id } }, (err, stream) => {
                 if (err) return this.finish('error', `打开终端失败：${err.message}`);
                 if (this.state === 'closed') { try { stream.close(); } catch (e) { /* ignore */ } return; }
                 this.stream = stream;
@@ -442,6 +528,7 @@ class TerminalSession {
 
     _enqueue(buf) {
         if (this.state === 'closed' || !buf || buf.length === 0) return;
+        this._scanOsc7(buf);
         const zmodem = this._scanZmodem(buf);
         if (zmodem) buf = zmodem.buf;
         if (buf.length > 0) {
@@ -493,6 +580,21 @@ class TerminalSession {
         }
         if (pos < buf.length) parts.push(buf.subarray(pos));
         return { buf: parts.length === 1 ? parts[0] : Buffer.concat(parts), mode };
+    }
+
+    /** 记录 shell 通过 OSC 7 上报的当前目录（多数服务器默认不上报；跨块截断的序列忽略） */
+    _scanOsc7(buf) {
+        if (!buf.includes(0x1b) || buf.indexOf(']7;file://', 0, 'latin1') < 0) return;
+        const text = buf.toString('utf8');
+        OSC7_RE.lastIndex = 0;
+        let m, last = null;
+        while ((m = OSC7_RE.exec(text)) !== null) last = m[1];
+        if (!last) return;
+        try {
+            this.osc7Cwd = decodeURIComponent(last);
+        } catch (e) {
+            this.osc7Cwd = last;
+        }
     }
 
     _handleZmodem(mode) {
@@ -554,6 +656,268 @@ class TerminalSession {
         }
     }
 
+    // ---------------- 当前目录 / 文件传输 ----------------
+
+    _requireReady() {
+        if (this.state !== 'ready' || !this.client) throw new Error('终端未连接');
+    }
+
+    /** 在同一条 SSH 连接上开 exec 通道执行命令，返回 { code, stdout, stderr } */
+    _exec(command, timeoutMs = EXEC_TIMEOUT_MS) {
+        this._requireReady();
+        const client = this.client;
+        return new Promise((resolve, reject) => {
+            let done = false;
+            const timer = this.timers.setTimeout(() => finish(new Error('远端命令执行超时')), timeoutMs);
+            let channel = null;
+            const finish = (err, res) => {
+                if (done) return;
+                done = true;
+                this.timers.clearTimeout(timer);
+                if (err && channel) { try { channel.close(); } catch (e) { /* ignore */ } }
+                err ? reject(err) : resolve(res);
+            };
+            client.exec(command, (err, stream) => {
+                if (err) return finish(err);
+                channel = stream;
+                const out = [], errOut = [];
+                let code = null;
+                stream.on('data', d => out.push(d));
+                if (stream.stderr) stream.stderr.on('data', d => errOut.push(d));
+                stream.on('exit', c => { code = c; });
+                stream.on('close', () => finish(null, {
+                    code,
+                    stdout: Buffer.concat(out).toString('utf8'),
+                    stderr: Buffer.concat(errOut).toString('utf8')
+                }));
+            });
+        });
+    }
+
+    /**
+     * 查询终端当前目录。返回 { cwd, source: 'osc7'|'proc'|null, home }
+     * cwd 为 null 时由渲染端按提示符推测或使用家目录。
+     */
+    async getCwd() {
+        this._requireReady();
+        let home = this.homeDir;
+        let cwd = null;
+        let source = null;
+        try {
+            const res = await this._exec(`sh -c ${shQuote(buildCwdScript(this.id, this.shellPid))}`);
+            for (const line of res.stdout.split('\n')) {
+                if (line.startsWith('H:')) home = line.slice(2) || home;
+                else if (line.startsWith('P:')) this.shellPid = line.slice(2).trim() || null;
+                else if (line.startsWith('C:') && line.length > 2) { cwd = line.slice(2); source = 'proc'; }
+            }
+        } catch (e) {
+            console.warn(`[终端] 查询当前目录失败 ${this.label}: ${e.message}`);
+        }
+        if (home) this.homeDir = home;
+        // OSC 7 由 shell 主动上报，可反映 su 之后的目录，优先使用
+        if (this.osc7Cwd) { cwd = this.osc7Cwd; source = 'osc7'; }
+        return { cwd, source, home: this.homeDir || null };
+    }
+
+    /** 每次传输单独开一个 SFTP 通道：取消/停滞时关闭它，不影响同一标签的其他传输 */
+    _openSftp() {
+        this._requireReady();
+        const client = this.client;
+        return new Promise((resolve, reject) => {
+            client.sftp((err, sftp) => {
+                if (err) return reject(new Error(`打开 SFTP 通道失败：${err.message}`));
+                sftp.on('error', () => { /* 由各调用的回调处理 */ });
+                resolve(sftp);
+            });
+        });
+    }
+
+    _endSftp(sftp) {
+        if (!sftp) return;
+        try { sftp.end(); } catch (e) { /* ignore */ }
+    }
+
+    _transferEvent(transferId, payload) {
+        this.send('terminal:transfer', { sessionId: this.id, transferId, ...payload });
+    }
+
+    /**
+     * 执行一次 fastPut/fastGet，带停滞看门狗、进度节流与取消。
+     * 取消/停滞时关闭 SFTP 通道使传输回调尽快返回。
+     */
+    _runTransfer(ctx, sftp, fn, meta) {
+        return new Promise((resolve, reject) => {
+            let last = Date.now();
+            let lastSent = 0;
+            let settled = false;
+            let timer = null;
+            const fail = (err) => {
+                if (settled) return;
+                settled = true;
+                clearInterval(timer);
+                ctx.abort = null;
+                this._endSftp(sftp);
+                reject(err);
+            };
+            timer = setInterval(() => {
+                if (Date.now() - last > TRANSFER_STALL_MS) fail(new Error(`传输停滞超过 ${TRANSFER_STALL_MS / 1000} 秒`));
+            }, 5000);
+            ctx.abort = () => fail(Object.assign(new Error('已取消'), { cancelled: true }));
+            fn((transferred, chunk, total) => {
+                last = Date.now();
+                if (last - lastSent < TRANSFER_PROGRESS_MS && transferred < total) return;
+                lastSent = last;
+                this._transferEvent(ctx.id, { phase: 'progress', ...meta, transferred, total });
+            }, (err) => {
+                if (settled) return;
+                settled = true;
+                clearInterval(timer);
+                ctx.abort = null;
+                err ? reject(err) : resolve();
+            });
+        });
+    }
+
+    _sftpCall(sftp, method, ...args) {
+        return new Promise((resolve, reject) => {
+            sftp[method](...args, (err, res) => (err ? reject(err) : resolve(res)));
+        });
+    }
+
+    async _remoteStat(sftp, remotePath) {
+        try {
+            return await this._sftpCall(sftp, 'stat', remotePath);
+        } catch (e) {
+            if (e.code === 2 || /no such file/i.test(e.message)) return null;
+            throw e;
+        }
+    }
+
+    /**
+     * 上传本地文件到远端目录（同名策略与文件上传页一致：backup / overwrite / skip）
+     * @returns {{ success, results: [{ name, status: 'success'|'skipped'|'failed'|'cancelled', error?, backupPath? }] }}
+     */
+    async upload({ transferId, files, remoteDir, conflictStrategy = 'backup' }) {
+        this._requireReady();
+        if (!Array.isArray(files) || files.length === 0) throw new Error('未选择文件');
+        if (typeof remoteDir !== 'string' || !remoteDir.startsWith('/')) throw new Error('目标目录必须是绝对路径');
+        if (!['backup', 'overwrite', 'skip'].includes(conflictStrategy)) conflictStrategy = 'backup';
+        const locals = files.map(f => {
+            const st = fs.statSync(f);
+            if (!st.isFile()) throw new Error(`暂不支持上传文件夹：${path.basename(f)}`);
+            return { local: f, name: path.basename(f), size: st.size };
+        });
+
+        const ctx = { id: transferId, abort: null, cancelled: false };
+        this.transfers.set(transferId, ctx);
+        const results = [];
+        const totalBytes = locals.reduce((n, f) => n + f.size, 0);
+        this._transferEvent(transferId, { phase: 'start', direction: 'upload', fileCount: locals.length, totalBytes, remoteDir });
+        let sftp = null;
+        try {
+            sftp = await this._openSftp();
+            const dirStat = await this._remoteStat(sftp, remoteDir);
+            if (!dirStat) throw new Error(`目标目录不存在：${remoteDir}`);
+            if (!dirStat.isDirectory()) throw new Error(`目标路径不是目录：${remoteDir}`);
+
+            for (let i = 0; i < locals.length; i++) {
+                const f = locals[i];
+                if (ctx.cancelled) { results.push({ name: f.name, status: 'cancelled' }); continue; }
+                const remote = path.posix.join(remoteDir, f.name);
+                try {
+                    if (!sftp) sftp = await this._openSftp();   // 上一个文件被中止时通道已关闭
+                    const existing = await this._remoteStat(sftp, remote);
+                    let backupPath;
+                    if (existing) {
+                        if (existing.isDirectory()) throw new Error('目标位置已存在同名目录');
+                        if (conflictStrategy === 'skip') { results.push({ name: f.name, status: 'skipped' }); continue; }
+                        if (conflictStrategy === 'backup') {
+                            backupPath = `${remote}.bak.${backupSuffix()}`;
+                            const r = await this._exec(`cp -p ${shQuote(remote)} ${shQuote(backupPath)}`, 60000);
+                            if (r.code !== 0) throw new Error(`备份原文件失败：${(r.stderr || '').trim() || `退出码 ${r.code}`}`);
+                        }
+                    }
+                    const meta = { fileName: f.name, fileIndex: i, fileCount: locals.length };
+                    const ch = sftp;
+                    try {
+                        await this._runTransfer(ctx, ch, (step, cb) => ch.fastPut(f.local, remote, { step }, cb), meta);
+                    } catch (e) {
+                        if (e.cancelled || /停滞/.test(e.message)) sftp = null;
+                        throw e;
+                    }
+                    results.push({ name: f.name, status: 'success', backupPath });
+                } catch (e) {
+                    if (e.cancelled || ctx.cancelled) {
+                        results.push({ name: f.name, status: 'cancelled' });
+                        ctx.cancelled = true;
+                        // 删除传了一半的文件（通道已关闭，重新打开）
+                        try { this._openSftp().then(s => s.unlink(remote, () => this._endSftp(s)), () => {}); } catch (_) { /* 会话已关闭 */ }
+                    } else {
+                        results.push({ name: f.name, status: 'failed', error: e.message });
+                    }
+                }
+            }
+        } finally {
+            this._endSftp(sftp);
+            this.transfers.delete(transferId);
+        }
+        const success = results.length > 0 && results.every(r => r.status === 'success' || r.status === 'skipped');
+        this._transferEvent(transferId, { phase: 'done', direction: 'upload', success, cancelled: ctx.cancelled, results });
+        return { success, cancelled: ctx.cancelled, results };
+    }
+
+    /**
+     * 下载远端单个文件到本地目录（同名自动加序号）。先写入 .wxdownload 临时文件，完成后改名。
+     * @returns {{ success, localPath?, error?, code? }}  code: 'ENOENT' | 'EISDIR'
+     */
+    async download({ transferId, remotePath, localDir }) {
+        this._requireReady();
+        if (typeof remotePath !== 'string' || !remotePath.startsWith('/')) throw new Error('远端路径必须是绝对路径');
+        const sftp = await this._openSftp();
+        let st;
+        try {
+            st = await this._remoteStat(sftp, remotePath);
+        } catch (e) {
+            this._endSftp(sftp);
+            throw e;
+        }
+        const reject = (r) => { this._endSftp(sftp); return { success: false, ...r }; };
+        if (!st) return reject({ code: 'ENOENT', error: `文件不存在：${remotePath}` });
+        if (st.isDirectory()) return reject({ code: 'EISDIR', error: '暂不支持下载目录，请使用「文件下载」页面' });
+        if (!st.isFile()) return reject({ error: '不是普通文件' });
+
+        fs.mkdirSync(localDir, { recursive: true });
+        const name = path.posix.basename(remotePath);
+        const finalPath = uniqueLocalPath(localDir, name);
+        const tmpPath = `${finalPath}.wxdownload`;
+        const ctx = { id: transferId, abort: null, cancelled: false };
+        this.transfers.set(transferId, ctx);
+        this._transferEvent(transferId, { phase: 'start', direction: 'download', fileCount: 1, totalBytes: st.size, remotePath });
+        try {
+            await this._runTransfer(ctx, sftp, (step, cb) => sftp.fastGet(remotePath, tmpPath, { step }, cb),
+                { fileName: name, fileIndex: 0, fileCount: 1 });
+            fs.renameSync(tmpPath, finalPath);
+            this._transferEvent(transferId, { phase: 'done', direction: 'download', success: true, localPath: finalPath });
+            return { success: true, localPath: finalPath };
+        } catch (e) {
+            try { fs.unlinkSync(tmpPath); } catch (_) { /* ignore */ }
+            const cancelled = !!(e.cancelled || ctx.cancelled);
+            this._transferEvent(transferId, { phase: 'done', direction: 'download', success: false, cancelled, error: e.message });
+            return { success: false, cancelled, error: e.message };
+        } finally {
+            this._endSftp(sftp);
+            this.transfers.delete(transferId);
+        }
+    }
+
+    cancelTransfer(transferId) {
+        const ctx = this.transfers.get(transferId);
+        if (!ctx) return false;
+        ctx.cancelled = true;
+        if (ctx.abort) ctx.abort();
+        return true;
+    }
+
     // ---------------- 结束 ----------------
 
     _disposeClient() {
@@ -577,6 +941,11 @@ class TerminalSession {
 
         for (const resolve of this.pendingPrompts.values()) resolve(null);
         this.pendingPrompts.clear();
+
+        for (const ctx of this.transfers.values()) {
+            ctx.cancelled = true;
+            if (ctx.abort) ctx.abort();
+        }
 
         if (this.stream) {
             try { this.stream.removeAllListeners(); } catch (e) { /* ignore */ }
@@ -729,5 +1098,6 @@ module.exports = {
     fingerprintOf,
     parseKeyType,
     appendSessionLog,
+    buildCwdScript,
     constants: { FLUSH_INTERVAL_MS, FLUSH_BYTES, HIGH_WATER_BYTES, LOW_WATER_BYTES, CONNECT_TIMEOUT_MS }
 };

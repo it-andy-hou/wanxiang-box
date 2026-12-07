@@ -1,0 +1,574 @@
+<<<WXSKILL spec=1>>>
+<<<FILE skill.yaml>>>
+spec_version: 1
+id: java-app-troubleshoot
+name: Java 应用异常诊断
+version: 1.1.0
+mode: report
+description: >-
+  只读采集主机资源、OOM 线索、JVM 参数、GC、实时热点线程与堆栈、死锁、网络连接和应用日志异常，定位 Java 应用 CPU 高、内存高、卡顿、报错的根因。
+author: wanxiang
+tags: [故障排查, Java, JVM]
+
+applies_to:
+  os: [linux]
+  requires_root: false
+  commands: []
+
+params:
+  - key: APP_KEYWORD
+    label: 进程匹配关键字
+    type: string
+    default: ""
+    help: 匹配 Java 进程命令行，如 jar 包名或服务名。留空时自动选择 CPU 占用最高的 Java 进程；一台主机上有多个 Java 服务时建议填写
+  - key: LOG_PATH
+    label: 应用日志路径
+    type: string
+    default: ""
+    pattern: '^/\S+$'
+    help: 可选，应用日志的绝对路径。留空时只列出进程打开的 .log 文件
+  - key: LOG_TAIL_LINES
+    label: 日志扫描行数
+    type: int
+    default: "300"
+    min: 50
+    max: 2000
+    help: 从日志末尾读取多少行来筛选异常
+  - key: JSTACK_COUNT
+    label: 线程堆栈采样次数
+    type: int
+    default: "2"
+    min: 1
+    max: 3
+    help: 连续执行 jstack 的次数，每次间隔 3 秒，用于判断线程是否持续卡在同一位置
+
+scripts:
+  - file: scripts/01_env_and_process.sh
+    title: 主机环境与 Java 进程定位
+    timeout_sec: 45
+  - file: scripts/02_jvm_runtime.sh
+    title: 热点线程、GC 与线程堆栈
+    timeout_sec: 90
+  - file: scripts/03_network_and_logs.sh
+    title: 网络连接与应用日志
+    timeout_sec: 45
+
+ai:
+  prompt: prompt.md
+  max_input_chars: 40000
+  multi_host: merged
+  merged_max_input_chars: 100000
+  send: always
+  redact_ip: alias
+<<<FILE scripts/01_env_and_process.sh>>>
+#!/usr/bin/env bash
+export LC_ALL=C
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+APP_KEYWORD="${APP_KEYWORD:-}"
+WX_EXIT=0
+
+has_cmd() { command -v "$1" >/dev/null 2>&1; }
+run() { local sec="$1"; shift; if has_cmd timeout; then timeout "$sec" "$@"; else "$@"; fi; }
+section() { echo; echo "=== $1 ==="; }
+sanitize_lines() { sed 's/^##/# #/'; }
+mark_warn() { echo "[WARN] $1"; [ "$WX_EXIT" -lt 1 ] && WX_EXIT=1; }
+mark_crit() { echo "[CRIT] $1"; WX_EXIT=2; }
+
+# 只替换 key=value / key:value 形式的口令类参数，不碰普通的 -p、-X 参数
+redact_args() {
+    sed -E 's/((password|passwd|pwd|secret|token|apikey|api[_-]key|access[_-]?key|credential)[^=:[:space:]]*[=:])[^[:space:]]+/\1***/Ig'
+}
+
+is_container() {
+    [ -f /.dockerenv ] || [ -f /run/.containerenv ] && return 0
+    grep -qE '(docker|kubepods|containerd|lxc)' /proc/1/cgroup 2>/dev/null
+}
+
+section "主机与环境概览"
+echo "Host: $(hostname 2>/dev/null || echo unknown)"
+echo "Time: $(date '+%Y-%m-%d %H:%M:%S %Z' 2>/dev/null)"
+echo "User: $(id -un 2>/dev/null) (uid=$(id -u 2>/dev/null))"
+if is_container; then echo "EnvType: container"; else echo "EnvType: host/vm"; fi
+if [ -r /etc/os-release ]; then
+    echo "OS: $(awk -F= '/^PRETTY_NAME=/{gsub(/"/,"",$2); print $2; exit}' /etc/os-release)"
+fi
+echo "Kernel: $(uname -r 2>/dev/null)"
+
+cores=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null || echo 1)
+load1=$(awk '{print $1}' /proc/loadavg 2>/dev/null)
+echo "CPU Cores: $cores | LoadAvg(1m 5m 15m): $(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)"
+if [ -n "$load1" ]; then
+    lv=$(awk -v l="$load1" -v c="$cores" 'BEGIN{ if (c<=0) c=1; r=l/c; if (r>=2) print "crit"; else if (r>=1) print "warn"; else print "ok" }')
+    [ "$lv" = "crit" ] && mark_crit "1 分钟负载 ($load1) 已达到 CPU 核数 ($cores) 的 2 倍以上"
+    [ "$lv" = "warn" ] && mark_warn "1 分钟负载 ($load1) 已超过 CPU 核数 ($cores)"
+fi
+
+if [ -r /proc/meminfo ]; then
+    awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} /^SwapTotal:/{st=$2} /^SwapFree:/{sf=$2}
+        END{ if (t>0) printf "Memory: Total=%.0fMB Avail=%.0fMB (%.1f%%) SwapTotal=%.0fMB SwapUsed=%.0fMB\n", t/1024, a/1024, a*100/t, st/1024, (st-sf)/1024 }' /proc/meminfo
+    avail_pct=$(awk '/^MemTotal:/{t=$2} /^MemAvailable:/{a=$2} END{ if (t>0) printf "%d", a*100/t }' /proc/meminfo)
+    if [ -n "$avail_pct" ]; then
+        if [ "$avail_pct" -lt 5 ]; then mark_crit "主机可用内存仅剩 ${avail_pct}%"
+        elif [ "$avail_pct" -lt 15 ]; then mark_warn "主机可用内存偏低 (${avail_pct}%)"; fi
+    fi
+fi
+
+echo "--- 磁盘使用率 ---"
+df -hP 2>/dev/null | grep -vE '^(tmpfs|devtmpfs|overlay|shm|squashfs)' | head -n 15
+
+echo "--- 内核 OOM Killer 记录 ---"
+if is_container; then
+    echo "[SKIPPED] 容器环境不采集 dmesg"
+elif has_cmd dmesg; then
+    oom_out=$(run 5 dmesg -T 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-killer' | tail -n 15)
+    [ -z "$oom_out" ] && oom_out=$(run 5 dmesg 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-killer' | tail -n 15)
+    if [ -n "$oom_out" ]; then
+        mark_crit "dmesg 中有 OOM Killer 记录"
+        echo "$oom_out" | cut -c1-200 | sanitize_lines
+    else
+        echo "[INFO] dmesg 中没有 OOM Killer 记录（或当前账号无权读取 dmesg）"
+    fi
+else
+    echo "[SKIPPED] 未安装 dmesg"
+fi
+
+section "目标 Java 进程与 JVM 参数"
+java_list=$(ps -eo pid=,user=,pcpu=,pmem=,etime=,comm=,args= --sort=-pcpu 2>/dev/null | awk '$6 == "java"')
+java_count=$(echo "$java_list" | grep -c .)
+if [ "$java_count" -eq 0 ]; then
+    mark_crit "主机上没有运行中的 java 进程"
+    exit "$WX_EXIT"
+fi
+echo "--- 所有 Java 进程 (按平均 CPU 排序，最多 10 个) ---"
+echo "$java_list" | head -n 10 | redact_args | cut -c1-180 | sanitize_lines
+
+if [ -n "$APP_KEYWORD" ]; then
+    TARGET_PID=$(echo "$java_list" | awk -v kw="$APP_KEYWORD" 'index($0, kw) > 0 { print $1; exit }')
+    if [ -z "$TARGET_PID" ]; then
+        mark_crit "没有找到命令行包含 '$APP_KEYWORD' 的 Java 进程"
+        exit "$WX_EXIT"
+    fi
+else
+    TARGET_PID=$(echo "$java_list" | awk 'NR==1 { print $1 }')
+    if [ "$java_count" -gt 1 ]; then
+        mark_warn "主机上有 $java_count 个 Java 进程，未填写关键字，自动选择了平均 CPU 最高的 PID $TARGET_PID"
+    fi
+fi
+
+# 后续脚本通过环境变量 TARGET_PID 使用同一个进程
+echo "##EXPORT key=TARGET_PID value=$TARGET_PID"
+
+echo "--- 目标进程 ---"
+echo "TargetPID: $TARGET_PID (关键字: '${APP_KEYWORD:-<自动选择>}')"
+echo "Stats(PID USER %CPU %MEM RSS_KB VSZ_KB NLWP ETIME): $(ps -o pid=,user=,pcpu=,pmem=,rss=,vsz=,nlwp=,etime= -p "$TARGET_PID" 2>/dev/null)"
+
+java_exe=$(readlink -f "/proc/$TARGET_PID/exe" 2>/dev/null)
+echo "JavaExe: ${java_exe:-unknown（无权限读取）}"
+if [ -n "$java_exe" ] && [ -x "$java_exe" ]; then
+    echo "--- Java 版本 ---"
+    run 5 "$java_exe" -version 2>&1 | head -n 3 | sanitize_lines
+fi
+echo "WorkingDir: $(readlink -f "/proc/$TARGET_PID/cwd" 2>/dev/null || echo unknown)"
+
+echo "--- JVM 启动参数（已脱敏） ---"
+if [ -r "/proc/$TARGET_PID/cmdline" ]; then
+    tr '\0' '\n' < "/proc/$TARGET_PID/cmdline" 2>/dev/null | redact_args | cut -c1-200 | head -n 80 | sanitize_lines
+else
+    echo "[SKIPPED] 无权读取 /proc/$TARGET_PID/cmdline"
+fi
+
+echo "--- 进程所在 cgroup 的内存限制 ---"
+if [ -r "/proc/$TARGET_PID/cgroup" ]; then
+    if [ -f /sys/fs/cgroup/cgroup.controllers ]; then
+        cg=$(awk -F: '$1 == "0" { print $3; exit }' "/proc/$TARGET_PID/cgroup")
+        dir="/sys/fs/cgroup${cg}"
+        echo "cgroup v2 path: ${cg:-/}"
+        [ -r "$dir/memory.max" ] && echo "memory.max: $(cat "$dir/memory.max")"
+        [ -r "$dir/memory.current" ] && echo "memory.current: $(cat "$dir/memory.current")"
+        [ -r "$dir/memory.events" ] && grep -E '^(oom|oom_kill) ' "$dir/memory.events"
+    else
+        cg=$(awk -F: '$2 ~ /(^|,)memory(,|$)/ { print $3; exit }' "/proc/$TARGET_PID/cgroup")
+        dir="/sys/fs/cgroup/memory${cg}"
+        echo "cgroup v1 path: ${cg:-/}"
+        [ -r "$dir/memory.limit_in_bytes" ] && echo "memory.limit_in_bytes: $(cat "$dir/memory.limit_in_bytes")"
+        [ -r "$dir/memory.usage_in_bytes" ] && echo "memory.usage_in_bytes: $(cat "$dir/memory.usage_in_bytes")"
+        [ -r "$dir/memory.failcnt" ] && echo "memory.failcnt: $(cat "$dir/memory.failcnt")"
+    fi
+    echo "[INFO] 限制值大于 1e18 表示未限制"
+else
+    echo "[SKIPPED] 无权读取 /proc/$TARGET_PID/cgroup"
+fi
+
+exit "$WX_EXIT"
+<<<FILE scripts/02_jvm_runtime.sh>>>
+#!/usr/bin/env bash
+export LC_ALL=C
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+# 耗时预算（最坏情况）：线程采样 2s + jstat 8s + jstack 3×10s + 间隔 2×3s + find 2×5s = 56s，timeout_sec 为 90
+JSTACK_COUNT="${JSTACK_COUNT:-2}"
+case "$JSTACK_COUNT" in ''|*[!0-9]*) JSTACK_COUNT=2 ;; esac
+[ "$JSTACK_COUNT" -lt 1 ] && JSTACK_COUNT=1
+[ "$JSTACK_COUNT" -gt 3 ] && JSTACK_COUNT=3
+SAMPLE_SEC=2
+WX_EXIT=0
+
+has_cmd() { command -v "$1" >/dev/null 2>&1; }
+run() { local sec="$1"; shift; if has_cmd timeout; then timeout "$sec" "$@"; else "$@"; fi; }
+section() { echo; echo "=== $1 ==="; }
+sanitize_lines() { sed 's/^##/# #/'; }
+mark_warn() { echo "[WARN] $1"; [ "$WX_EXIT" -lt 1 ] && WX_EXIT=1; }
+mark_crit() { echo "[CRIT] $1"; WX_EXIT=2; }
+
+# TARGET_PID 由 01 脚本通过 ##EXPORT 传入
+case "$TARGET_PID" in ''|*[!0-9]*) TARGET_PID="" ;; esac
+if [ -z "$TARGET_PID" ] || [ ! -d "/proc/$TARGET_PID" ]; then
+    section "热点线程（实时采样）"
+    echo "[SKIPPED] 没有目标 Java 进程（01 脚本未定位到进程，或进程已退出）"
+    exit 0
+fi
+
+TMP_DIR=$(mktemp -d 2>/dev/null || echo "/tmp/wxskill_java_$$")
+mkdir -p "$TMP_DIR" 2>/dev/null
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+PROC_USER=$(ps -o user= -p "$TARGET_PID" 2>/dev/null | awk '{print $1}')
+JAVA_EXE=$(readlink -f "/proc/$TARGET_PID/exe" 2>/dev/null)
+JDK_BIN=""
+[ -n "$JAVA_EXE" ] && JDK_BIN=$(dirname "$JAVA_EXE")
+
+# 优先使用目标进程所在 JDK 的工具，版本不一致时 attach 会失败
+resolve_jdk_tool() {
+    if [ -n "$JDK_BIN" ] && [ -x "$JDK_BIN/$1" ]; then echo "$JDK_BIN/$1"
+    elif has_cmd "$1"; then command -v "$1"
+    fi
+}
+
+# jstat/jstack 必须以进程所属用户执行才能 attach
+run_as_proc_user() {
+    local sec="$1" puser="$2"
+    shift 2
+    if [ -z "$puser" ] || [ "$(id -un 2>/dev/null)" = "$puser" ]; then
+        run "$sec" "$@"
+    elif [ "$(id -u 2>/dev/null)" = "0" ] && has_cmd runuser; then
+        run "$sec" runuser -u "$puser" -- "$@"
+    else
+        run "$sec" "$@"
+    fi
+}
+
+section "进程资源与文件句柄"
+grep -E '^(State|VmPeak|VmSize|VmRSS|VmSwap|Threads):' "/proc/$TARGET_PID/status" 2>/dev/null
+if [ -r "/proc/$TARGET_PID/limits" ] && [ -r "/proc/$TARGET_PID/fd" ]; then
+    fd_limit=$(awk '/Max open files/{print $4}' "/proc/$TARGET_PID/limits")
+    fd_used=$(ls -1 "/proc/$TARGET_PID/fd" 2>/dev/null | wc -l | tr -d ' ')
+    echo "OpenFDs: $fd_used / ${fd_limit:-unknown}"
+    case "$fd_limit" in
+        ''|*[!0-9]*) ;;
+        *)
+            fd_pct=$((fd_used * 100 / fd_limit))
+            if [ "$fd_pct" -ge 90 ]; then mark_crit "文件句柄使用率 ${fd_pct}% ($fd_used/$fd_limit)"
+            elif [ "$fd_pct" -ge 80 ]; then mark_warn "文件句柄使用率偏高 ${fd_pct}% ($fd_used/$fd_limit)"; fi
+            ;;
+    esac
+else
+    echo "[SKIPPED] 无权读取 /proc/$TARGET_PID/fd 或 limits（需要 root 或与进程相同的用户）"
+fi
+
+section "热点线程（${SAMPLE_SEC} 秒实时采样）"
+# 用两次 /proc/<pid>/task/*/stat 的 CPU 时间差计算当前占用；ps 的 %CPU 是线程生命周期平均值，不能反映当前热点
+CLK_TCK=$(getconf CLK_TCK 2>/dev/null)
+case "$CLK_TCK" in ''|*[!0-9]*) CLK_TCK=100 ;; esac
+
+snap_threads() {
+    # stat 第 2 列是带括号的线程名，可能含空格，先去掉 "pid (name) " 再取 utime/stime
+    cat /proc/"$TARGET_PID"/task/*/stat 2>/dev/null | awk '{
+        line = $0
+        tid = $1
+        s = index(line, "(")
+        rest = line
+        sub(/^.*\) /, "", rest)
+        name = substr(line, s + 1, length(line) - length(rest) - s - 2)
+        gsub(/[ \t]/, "_", name)
+        split(rest, f, " ")
+        print tid, f[12] + f[13], name
+    }'
+}
+
+snap_threads > "$TMP_DIR/t1"
+sleep "$SAMPLE_SEC"
+snap_threads > "$TMP_DIR/t2"
+
+HOT_TIDS=""
+if [ -s "$TMP_DIR/t1" ] && [ -s "$TMP_DIR/t2" ]; then
+    awk -v hz="$CLK_TCK" -v sec="$SAMPLE_SEC" '
+        NR == FNR { a[$1] = $2; next }
+        ($1 in a) { d = $2 - a[$1]; if (d < 0) d = 0; printf "%s %.1f %s\n", $1, d * 100 / hz / sec, $3 }
+    ' "$TMP_DIR/t1" "$TMP_DIR/t2" | sort -k2 -nr > "$TMP_DIR/hot"
+
+    total=$(awk '{ s += $2 } END { printf "%.1f", s }' "$TMP_DIR/hot")
+    echo "进程总 CPU（采样期间）: ${total}%（100% = 1 个核）"
+    printf "%-8s %-10s %-7s %s\n" "TID" "NID(hex)" "%CPU" "THREAD_NAME"
+    while read -r tid cpu name; do
+        printf "%-8s 0x%-8x %-7s %s\n" "$tid" "$tid" "$cpu" "$name"
+        if awk -v c="$cpu" 'BEGIN { exit !(c >= 1.0) }'; then
+            HOT_TIDS="$HOT_TIDS $tid"
+        fi
+    done < <(head -n 10 "$TMP_DIR/hot")
+
+    top_cpu=$(awk 'NR == 1 { print $2 }' "$TMP_DIR/hot")
+    top_name=$(awk 'NR == 1 { print $3 }' "$TMP_DIR/hot")
+    if [ -n "$top_cpu" ] && awk -v c="$top_cpu" 'BEGIN { exit !(c >= 80) }'; then
+        mark_warn "线程 $top_name 在采样期间占用 ${top_cpu}% CPU（接近占满 1 个核）"
+    fi
+else
+    echo "[SKIPPED] 无法读取 /proc/$TARGET_PID/task/*/stat"
+fi
+
+section "GC 与堆内存（jstat -gcutil，3 次采样，间隔 1 秒）"
+JSTAT_BIN=$(resolve_jdk_tool jstat)
+if [ -z "$JSTAT_BIN" ]; then
+    echo "[SKIPPED] 没有找到 jstat（可能只安装了 JRE）"
+else
+    jstat_out=$(run_as_proc_user 8 "$PROC_USER" "$JSTAT_BIN" -gcutil "$TARGET_PID" 1000 3 2>&1)
+    rc=$?
+    if [ "$rc" -eq 124 ]; then
+        echo "[TIMEOUT] jstat 执行超时"
+    elif [ "$rc" -ne 0 ]; then
+        echo "[ERROR] jstat 执行失败 (rc=$rc): $(echo "$jstat_out" | head -n 3 | sanitize_lines)"
+    else
+        echo "$jstat_out" | sanitize_lines
+        # 按表头定位列，兼容 JDK 8（无 CGC 列）和 JDK 9+
+        read -r old_pct fgc_first fgc_last <<< "$(echo "$jstat_out" | awk '
+            NR == 1 { for (i = 1; i <= NF; i++) col[$i] = i; next }
+            NR == 2 { first = $(col["FGC"]) }
+            { o = $(col["O"]); last = $(col["FGC"]) }
+            END { print o, first, last }')"
+        if awk -v o="$old_pct" 'BEGIN { exit !(o + 0 >= 95) }'; then
+            mark_crit "老年代使用率 ${old_pct}%"
+        elif awk -v o="$old_pct" 'BEGIN { exit !(o + 0 >= 85) }'; then
+            mark_warn "老年代使用率偏高 ${old_pct}%"
+        fi
+        case "$fgc_first$fgc_last" in
+            *[!0-9]*|'') ;;
+            *) [ "$fgc_last" -gt "$fgc_first" ] && mark_crit "2 秒内发生了 $((fgc_last - fgc_first)) 次 Full GC（累计 $fgc_last 次）" ;;
+        esac
+    fi
+fi
+
+section "线程堆栈与死锁（jstack）"
+JSTACK_BIN=$(resolve_jdk_tool jstack)
+if [ -z "$JSTACK_BIN" ]; then
+    echo "[SKIPPED] 没有找到 jstack（可能只安装了 JRE）"
+else
+    deadlock_shown=0
+    i=1
+    while [ "$i" -le "$JSTACK_COUNT" ]; do
+        dump="$TMP_DIR/jstack_$i.txt"
+        run_as_proc_user 10 "$PROC_USER" "$JSTACK_BIN" "$TARGET_PID" > "$dump" 2>&1
+        rc=$?
+        echo "--- 第 $i/$JSTACK_COUNT 次采样 ($(date '+%H:%M:%S')) ---"
+        if [ "$rc" -eq 124 ]; then
+            echo "[TIMEOUT] jstack 超时（JVM 可能长时间停顿在安全点或 GC 中）"
+        elif [ "$rc" -ne 0 ] || [ ! -s "$dump" ]; then
+            echo "[ERROR] jstack 失败 (rc=$rc): $(head -n 3 "$dump" 2>/dev/null | sanitize_lines)"
+        else
+            echo "线程总数: $(grep -c ' nid=' "$dump")"
+            echo "线程状态分布:"
+            awk '/java\.lang\.Thread\.State:/ { c[$2]++ } END { for (k in c) printf "  %-16s %d\n", k, c[k] }' "$dump" | sort -k2 -nr
+
+            if [ "$deadlock_shown" -eq 0 ] && grep -qE 'Found one Java-level deadlock|Found [0-9]+ deadlocks?' "$dump"; then
+                mark_crit "jstack 检测到 Java 线程死锁"
+                sed -n '/Found .*deadlock/,$p' "$dump" | head -n 80 | cut -c1-180 | sanitize_lines
+                deadlock_shown=1
+            fi
+
+            if [ -n "$HOT_TIDS" ]; then
+                echo "热点线程堆栈（最多 3 个）:"
+                shown=0
+                for tid in $HOT_TIDS; do
+                    [ "$shown" -ge 3 ] && break
+                    hex=$(printf '%x' "$tid")
+                    # JDK 8~17 的 nid 为十六进制，部分新版本为十进制，两种都匹配
+                    block=$(awk -v h="nid=0x$hex" -v d="nid=$tid" '
+                        !p { if (index($0, h " ") || index($0, d " ") || $0 ~ ("(" h "|" d ")$")) { p = 1; n = 0 } }
+                        p { print; n++; if ((n > 1 && $0 == "") || n >= 25) p = 0 }
+                    ' "$dump")
+                    if [ -n "$block" ]; then
+                        echo "$block" | cut -c1-180 | sanitize_lines
+                        shown=$((shown + 1))
+                    fi
+                done
+                [ "$shown" -eq 0 ] && echo "[INFO] 热点线程在本次堆栈中没有匹配到（线程可能已退出）"
+            fi
+        fi
+        [ "$i" -lt "$JSTACK_COUNT" ] && sleep 3
+        i=$((i + 1))
+    done
+fi
+
+section "JVM 崩溃日志（hs_err_pid*.log，近 7 天）"
+proc_cwd=$(readlink -f "/proc/$TARGET_PID/cwd" 2>/dev/null)
+found_any=0
+for d in "$proc_cwd" /tmp; do
+    [ -n "$d" ] && [ -d "$d" ] || continue
+    while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        [ "$found_any" -eq 0 ] && mark_warn "发现近 7 天的 JVM 崩溃日志"
+        found_any=1
+        echo "File: $f"
+        head -n 25 "$f" 2>/dev/null | cut -c1-180 | sanitize_lines
+    done < <(run 5 find "$d" -maxdepth 1 -name 'hs_err_pid*.log' -mtime -7 2>/dev/null | head -n 3)
+done
+[ "$found_any" -eq 0 ] && echo "[INFO] 工作目录和 /tmp 下没有近 7 天的 hs_err_pid*.log"
+
+exit "$WX_EXIT"
+<<<FILE scripts/03_network_and_logs.sh>>>
+#!/usr/bin/env bash
+export LC_ALL=C
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+LOG_PATH="${LOG_PATH:-}"
+LOG_TAIL_LINES="${LOG_TAIL_LINES:-300}"
+case "$LOG_TAIL_LINES" in ''|*[!0-9]*) LOG_TAIL_LINES=300 ;; esac
+[ "$LOG_TAIL_LINES" -lt 50 ] && LOG_TAIL_LINES=50
+[ "$LOG_TAIL_LINES" -gt 2000 ] && LOG_TAIL_LINES=2000
+WX_EXIT=0
+
+has_cmd() { command -v "$1" >/dev/null 2>&1; }
+run() { local sec="$1"; shift; if has_cmd timeout; then timeout "$sec" "$@"; else "$@"; fi; }
+section() { echo; echo "=== $1 ==="; }
+sanitize_lines() { sed 's/^##/# #/'; }
+mark_warn() { echo "[WARN] $1"; [ "$WX_EXIT" -lt 1 ] && WX_EXIT=1; }
+
+redact_log() {
+    sed -E \
+        -e 's/((password|passwd|pwd|secret|token|authorization|apikey|api_key)["[:space:]]*[=:][[:space:]"]*)[^[:space:]",;]+/\1***/Ig' \
+        -e 's/(Bearer[[:space:]]+)[A-Za-z0-9._~+\/-]+/\1***/Ig'
+}
+
+# TARGET_PID 由 01 脚本通过 ##EXPORT 传入
+case "$TARGET_PID" in ''|*[!0-9]*) TARGET_PID="" ;; esac
+[ -n "$TARGET_PID" ] && [ ! -d "/proc/$TARGET_PID" ] && TARGET_PID=""
+
+section "网络连接"
+if [ -z "$TARGET_PID" ]; then
+    echo "[SKIPPED] 没有目标 Java 进程"
+elif has_cmd ss; then
+    echo "--- 进程监听端口 ---"
+    listen=$(run 10 ss -lntp 2>/dev/null | grep "pid=$TARGET_PID,")
+    if [ -n "$listen" ]; then
+        echo "$listen" | head -n 20 | cut -c1-180
+    else
+        echo "[INFO] 没有匹配到 PID $TARGET_PID 的监听端口（非 root 时 ss 看不到其他用户的进程）"
+    fi
+    echo "--- 进程 TCP 连接状态分布 ---"
+    states=$(run 10 ss -antp 2>/dev/null | grep "pid=$TARGET_PID," | awk '{ c[$1]++ } END { for (s in c) printf "  %-12s %d\n", s, c[s] }' | sort -k2 -nr)
+    if [ -n "$states" ]; then
+        echo "$states"
+        cw=$(echo "$states" | awk '$1 == "CLOSE-WAIT" { print $2 }')
+        [ -n "$cw" ] && [ "$cw" -ge 100 ] && mark_warn "进程有 $cw 个 CLOSE-WAIT 连接，可能存在连接未关闭"
+    else
+        echo "[INFO] 无法按进程统计，改为显示主机整体 TCP 状态"
+        run 10 ss -ant 2>/dev/null | awk 'NR > 1 { c[$1]++ } END { for (s in c) printf "  %-12s %d\n", s, c[s] }' | sort -k2 -nr
+    fi
+    echo "--- 进程连接数最多的远端地址 (Top 10) ---"
+    run 10 ss -antp 2>/dev/null | grep "pid=$TARGET_PID," | awk '$1 == "ESTAB" { n = split($5, b, ":"); addr = substr($5, 1, length($5) - length(b[n]) - 1); c[addr]++ } END { for (k in c) print c[k], k }' | sort -nr | head -n 10
+elif has_cmd netstat; then
+    echo "--- 进程监听端口 ---"
+    run 10 netstat -lntp 2>/dev/null | grep " $TARGET_PID/" | head -n 20 | cut -c1-180
+    echo "--- 进程 TCP 连接状态分布 ---"
+    run 10 netstat -antp 2>/dev/null | grep " $TARGET_PID/" | awk '{ c[$6]++ } END { for (s in c) printf "  %-12s %d\n", s, c[s] }' | sort -k2 -nr
+else
+    sock=$(ls -l "/proc/$TARGET_PID/fd" 2>/dev/null | grep -c 'socket:\[')
+    echo "[INFO] 没有 ss/netstat，进程 socket 句柄数: $sock"
+fi
+
+section "应用日志异常"
+if [ -n "$LOG_PATH" ]; then
+    if [ -f "$LOG_PATH" ] && [ -r "$LOG_PATH" ]; then
+        echo "LogFile: $LOG_PATH（末尾 $LOG_TAIL_LINES 行，匹配行及其后 4 行）"
+        hits=$(run 10 tail -n "$LOG_TAIL_LINES" "$LOG_PATH" 2>/dev/null \
+            | grep -n -A 4 -E 'ERROR|FATAL|Exception|OutOfMemoryError|StackOverflowError|Timeout|deadlock|Caused by:' \
+            | tail -n 80 | redact_log | cut -c1-200 | sanitize_lines)
+        if [ -n "$hits" ]; then
+            mark_warn "日志末尾 $LOG_TAIL_LINES 行中有异常记录"
+            echo "$hits"
+        else
+            echo "[INFO] 日志末尾 $LOG_TAIL_LINES 行中没有匹配到常见异常关键字"
+        fi
+    else
+        echo "[ERROR] 日志文件不存在或无权读取: $LOG_PATH"
+    fi
+else
+    echo "[INFO] 未填写 LOG_PATH，不读取日志内容"
+    if [ -n "$TARGET_PID" ] && [ -r "/proc/$TARGET_PID/fd" ]; then
+        echo "--- 进程打开的 .log 文件（最多 10 个） ---"
+        ls -l "/proc/$TARGET_PID/fd" 2>/dev/null | awk '/\.log/ { print $NF }' | sort -u | head -n 10 | sanitize_lines
+    fi
+fi
+
+exit "$WX_EXIT"
+<<<FILE prompt.md>>>
+你是资深 Java 性能调优和 Linux SRE 专家，负责分析只读脚本采集到的 Java 应用运行数据，定位异常根因，给出安全、可执行的排查和处置建议。
+
+采集参数：进程关键字 `{{param.APP_KEYWORD}}`（为空表示自动选择了平均 CPU 最高的 Java 进程），日志路径 `{{param.LOG_PATH}}`。
+
+## 各段数据的含义和判断标准
+
+1. 主机与环境概览
+   - 1 分钟负载持续高于 CPU 核数，说明 CPU 饱和，或有大量 D 状态（I/O 阻塞）进程。
+   - dmesg 中出现 `Out of memory` / `Killed process`，说明有进程被内核 OOM Killer 杀掉。优先核对 `-Xmx` 加堆外内存是否超过主机或 cgroup 的内存上限。
+   - 如果自动选择进程时提示主机上有多个 Java 进程，要在报告中说明分析的是哪个进程，并提醒用户确认。
+
+2. JVM 参数与 cgroup 内存限制
+   - 检查 `-Xms`/`-Xmx`、GC 收集器（Parallel/CMS/G1/ZGC）、是否配置 `-XX:+HeapDumpOnOutOfMemoryError`。
+   - `VmRSS` 明显大于 `-Xmx` 时，怀疑堆外内存：DirectByteBuffer、Metaspace、JNI、线程栈过多。
+   - cgroup `memory.max` / `memory.limit_in_bytes` 小于 `-Xmx` 加堆外内存时，进程容易被 cgroup OOM 杀掉；`memory.events` 中 `oom_kill` 大于 0 说明已经发生过。
+
+3. 热点线程（实时采样）
+   - 这是 2 秒内的实际 CPU 占用，100% 等于占满 1 个核，可以直接据此判断当前的热点。
+   - 根据 TID/NID 到 jstack 堆栈中找到对应线程，判断是业务代码、GC 线程（`GC Thread`、`G1 Conc`）还是 JIT 编译线程（`C2 CompilerThread`）。GC 线程占用高时，结合 jstat 判断内存压力。
+
+4. GC 与堆内存（jstat -gcutil）
+   - `O`（老年代）持续高于 85%，且 `FGC` 在采样期间增加，通常是内存泄漏、大对象直接进入老年代或堆太小。
+   - `M`（Metaspace）接近 100% 并伴随 Full GC，怀疑动态类加载泄漏（反射、动态代理、Groovy）。
+
+5. 线程堆栈与死锁（jstack）
+   - 出现 `Java-level deadlock` 时直接判定为严重问题，指出互相持有和等待的锁及代码位置。
+   - 多次采样中同一热点线程停在同一个方法，说明是死循环、正则回溯或慢计算；大量线程 `BLOCKED` 在同一把锁上，说明锁竞争。
+   - 大量线程 `WAITING`/`TIMED_WAITING` 集中在数据库连接池、HTTP 客户端或 RPC 调用上，优先怀疑下游变慢导致线程池耗尽。
+   - jstack 超时通常说明 JVM 正处于长时间停顿（如 Full GC），要和 jstat 结果一起判断。
+
+6. 网络连接与应用日志
+   - 大量 `CLOSE-WAIT` 说明本端没有正确关闭连接；大量 `TIME-WAIT` 关注短连接过多或连接池没有复用。
+   - 用日志中的 `OutOfMemoryError`、`Timeout`、`Caused by:` 印证上面的指标。
+
+## 多台主机合并分析时
+- 区分个别节点问题（流量倾斜、单机内存泄漏、单机磁盘或网卡问题）和集群共性问题（同一次发版引入的缺陷、共同的下游数据库或中间件变慢）。
+- 对比各节点的 Java 版本、`-Xmx`、GC 参数是否一致。
+
+## 建议中的注意事项
+- 不要建议直接 `kill -9`，也不要建议在高峰期执行 `jmap -dump` 或 `jmap -histo:live`，它们会触发长时间停顿。需要堆转储时，建议先摘除流量再操作。
+- 调整 JVM 参数、重启、扩容这类操作，要写明风险以及回滚或灰度方案。
+<<<FILE README.md>>>
+# Java 应用异常诊断（java-app-troubleshoot）
+
+## 用途
+只读采集 Java 应用（JDK 8 ~ 21）的主机资源、JVM 参数、cgroup 内存限制、GC、实时热点线程、线程堆栈、死锁、网络连接和应用日志异常，由 AI 分析根因。支持单台排查和多节点合并分析。
+
+## 前置条件
+- Linux：CentOS 7+、Rocky/AlmaLinux 8/9、openEuler、Ubuntu 18.04+。
+- 建议以 root 或与 Java 进程相同的用户执行。否则 jstat/jstack 无法 attach，`/proc/<pid>/fd` 和 `ss -p` 也看不到进程信息。
+- 需要完整 JDK（含 jstat、jstack）。只有 JRE 时会跳过这两项，其余数据照常采集。
+
+## 已知限制
+- 不执行 `jmap`，不生成堆转储。
+- Java 进程运行在容器中、而脚本在宿主机上执行时，jstat/jstack 通常无法 attach，需要在容器内执行。
+- 不填写关键字且主机上有多个 Java 进程时，自动选择平均 CPU 最高的进程，报告中会给出提示。
+
+## 变更记录
+- 1.1.0：热点线程改为 2 秒实时采样（原来用 ps 的生命周期平均值）；3 个脚本通过 `##EXPORT` 共用同一个目标进程；jstack 单次超时改为 10 秒，脚本超时改为 90 秒；兼容十进制 nid；脱敏不再误伤 `-p` 开头的参数；新增 cgroup 内存限制采集；死锁信息只输出一次；日志异常带上后续 4 行堆栈；`LOG_PATH` 增加格式校验。
+- 1.0.0：初版，由外部 AI 生成。
+<<<END WXSKILL>>>

@@ -624,6 +624,15 @@ class AIService {
             logFullRequest: !!cfg.logFullRequest, // 审计模式：记录完整请求体（含脚本内容）
             hasKey: hasEnc || hasPlain,
             keyPlainFallback: hasPlain && !hasEnc, // 明文降级存储标记
+            // 技能生成：可选的单独模型（留空使用默认模型），独立审查默认开启
+            skillGen: {
+                model: (cfg.skillGen && cfg.skillGen.model) || '',
+                baseUrl: (cfg.skillGen && cfg.skillGen.baseUrl) || '',
+                hasKey: !!(cfg.skillGen && (cfg.skillGen.apiKeyEnc || cfg.skillGen.apiKeyPlain)),
+                reviewEnabled: !(cfg.skillGen && cfg.skillGen.reviewEnabled === false),
+                reviewModel: (cfg.skillGen && cfg.skillGen.reviewModel) || '',
+                timeoutSec: Number(cfg.skillGen && cfg.skillGen.timeoutSec) || 300
+            },
             // 累计消耗统计（仅统计脚本分析调用）
             totalCalls: Number(cfg.totalCalls) || 0,
             totalTokens: Number(cfg.totalTokens) || 0,
@@ -688,8 +697,71 @@ class AIService {
             }
         }
 
+        // 技能生成的单独模型配置（AI 技能包模块 5.2.5）
+        if (payload.skillGen && typeof payload.skillGen === 'object') {
+            const sg = { ...(cfg.skillGen || {}) };
+            const p = payload.skillGen;
+            if (p.baseUrl !== undefined) {
+                const url = String(p.baseUrl).trim();
+                if (url) resolveEndpoint(url);
+                sg.baseUrl = url;
+            }
+            if (p.model !== undefined) sg.model = String(p.model).trim();
+            if (p.reviewModel !== undefined) sg.reviewModel = String(p.reviewModel).trim();
+            if (p.reviewEnabled !== undefined) sg.reviewEnabled = !!p.reviewEnabled;
+            if (p.timeoutSec !== undefined) {
+                const t = Number(p.timeoutSec);
+                if (!Number.isFinite(t) || t < 30 || t > 900) return { success: false, message: '技能生成请求超时必须在 30-900 秒之间' };
+                sg.timeoutSec = Math.round(t);
+            }
+            if (p.clearApiKey) { delete sg.apiKeyEnc; delete sg.apiKeyPlain; }
+            if (p.apiKey !== undefined && String(p.apiKey).trim() !== '') {
+                const key = String(p.apiKey).trim();
+                const safeStorage = this._getSafeStorage();
+                if (safeStorage && safeStorage.isEncryptionAvailable()) {
+                    sg.apiKeyEnc = safeStorage.encryptString(key).toString('base64');
+                    delete sg.apiKeyPlain;
+                } else {
+                    sg.apiKeyPlain = key;
+                    delete sg.apiKeyEnc;
+                }
+            }
+            if (sg.baseUrl && !sg.apiKeyEnc && !sg.apiKeyPlain) {
+                return { success: false, message: '为技能生成单独填写 Base URL 时，需要同时填写对应的 API Key' };
+            }
+            cfg.skillGen = sg;
+        }
+
         await db.setSetting(SETTINGS_KEY, cfg);
         return { success: true, message: '保存成功' };
+    }
+
+    /**
+     * 技能生成使用的调用参数：{ generate, review, reviewEnabled, timeoutMs }。
+     * generate/review 为 chat() 的 settingsOverride；未单独配置时为 null（使用默认模型）。
+     */
+    getSkillGenSettings() {
+        const db = this._getDb();
+        const cfg = db.getSetting(SETTINGS_KEY, {}) || {};
+        const sg = cfg.skillGen || {};
+        let apiKey;
+        if (sg.apiKeyEnc) {
+            const safeStorage = this._getSafeStorage();
+            try { apiKey = safeStorage && safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(Buffer.from(sg.apiKeyEnc, 'base64')) : undefined; } catch (e) { apiKey = undefined; }
+        } else if (sg.apiKeyPlain) {
+            apiKey = sg.apiKeyPlain;
+        }
+        const base = {};
+        // 单独的 Base URL 必须配合单独的 Key；解密失败时传空串，避免把默认 Key 发给另一个地址
+        if (sg.baseUrl) { base.baseUrl = sg.baseUrl; base.apiKey = apiKey || ''; }
+        const generate = sg.model || sg.baseUrl ? { ...base, ...(sg.model ? { model: sg.model } : {}) } : null;
+        const review = sg.reviewModel ? { ...base, model: sg.reviewModel } : generate;
+        return {
+            generate,
+            review,
+            reviewEnabled: sg.reviewEnabled !== false,
+            timeoutMs: (Number(sg.timeoutSec) || 300) * 1000
+        };
     }
 
     // ---------- 聊天调用 ----------

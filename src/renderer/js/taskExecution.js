@@ -2071,7 +2071,7 @@
         try {
             const tasks = await taskService.getTasks();
             // 只显示脚本执行任务，过滤掉命令执行和文件上传
-            const scriptTasks = tasks.filter(task => !task.is_temporary_command && !task.is_file_upload);
+            const scriptTasks = tasks.filter(task => !task.is_temporary_command && !task.is_file_upload && !task.is_file_download);
             // 提取最近使用的脚本（供选择面板置顶展示）
             updateRecentScriptIds(scriptTasks);
             await renderTaskHistory(scriptTasks);

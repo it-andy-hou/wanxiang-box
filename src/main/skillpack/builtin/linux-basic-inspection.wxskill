@@ -1,0 +1,317 @@
+<<<WXSKILL spec=1>>>
+<<<FILE skill.yaml>>>
+spec_version: 1
+id: linux-basic-inspection
+name: Linux 基础巡检
+version: 1.0.0
+mode: check
+description: >-
+  检查磁盘与 inode 使用率、内存与交换分区、CPU 负载、时间同步、失败的 systemd 服务、僵尸进程、只读挂载和近期 OOM。
+author: wanxiang
+tags: [巡检, Linux]
+
+applies_to:
+  os: [linux]
+  requires_root: false
+  commands: []
+
+params:
+  - key: DISK_WARN_PCT
+    label: 磁盘/inode 警告阈值(%)
+    type: int
+    default: "85"
+    min: 1
+    max: 100
+  - key: DISK_FAIL_PCT
+    label: 磁盘/inode 严重阈值(%)
+    type: int
+    default: "95"
+    min: 1
+    max: 100
+  - key: MEM_WARN_PCT
+    label: 可用内存警告阈值(%)
+    type: int
+    default: "15"
+    min: 1
+    max: 100
+    help: 可用内存占比低于该值时警告
+  - key: MEM_FAIL_PCT
+    label: 可用内存严重阈值(%)
+    type: int
+    default: "5"
+    min: 1
+    max: 100
+  - key: LOAD_WARN
+    label: 负载警告阈值（1 分钟负载/核数）
+    type: string
+    default: "1"
+    pattern: '^\d+(\.\d+)?$'
+  - key: LOAD_FAIL
+    label: 负载严重阈值（1 分钟负载/核数）
+    type: string
+    default: "2"
+    pattern: '^\d+(\.\d+)?$'
+  - key: TIME_OFFSET_WARN_MS
+    label: 时间偏差警告阈值(毫秒)
+    type: int
+    default: "1000"
+    min: 1
+    max: 600000
+
+scripts:
+  - file: scripts/01_inspect.sh
+    title: 基础巡检
+    timeout_sec: 60
+
+ai:
+  prompt: prompt.md
+  send: abnormal
+
+checks:
+  - { id: disk.max_usage, name: 最高分区使用率, category: 磁盘, unit: "%" }
+  - { id: disk.max_inode, name: 最高 inode 使用率, category: 磁盘, unit: "%" }
+  - { id: fs.readonly, name: 只读挂载, category: 磁盘 }
+  - { id: mem.available, name: 可用内存占比, category: 内存, unit: "%" }
+  - { id: swap.usage, name: 交换分区使用率, category: 内存, unit: "%" }
+  - { id: kernel.oom, name: 近期 OOM 记录, category: 内存 }
+  - { id: cpu.load_ratio, name: 1 分钟负载/核数, category: CPU }
+  - { id: proc.zombie, name: 僵尸进程数, category: 进程 }
+  - { id: systemd.failed, name: 失败的 systemd 服务, category: 服务 }
+  - { id: time.sync, name: 时间同步, category: 时间 }
+<<<FILE scripts/01_inspect.sh>>>
+#!/usr/bin/env bash
+# Linux 基础巡检：每个检查项输出且只输出一次 ##CHECK 行
+# 耗时预算（最坏情况）：df 2×10s + dmesg 5s + systemctl 10s + chronyc/timedatectl 5s ≈ 40s，timeout_sec 为 60
+export LC_ALL=C
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+DISK_WARN=${DISK_WARN_PCT:-85}
+DISK_FAIL=${DISK_FAIL_PCT:-95}
+MEM_WARN=${MEM_WARN_PCT:-15}
+MEM_FAIL=${MEM_FAIL_PCT:-5}
+LOAD_W=${LOAD_WARN:-1}
+LOAD_F=${LOAD_FAIL:-2}
+OFFSET_WARN=${TIME_OFFSET_WARN_MS:-1000}
+WX_EXIT=0
+
+has_cmd() { command -v "$1" >/dev/null 2>&1; }
+run() { local sec="$1"; shift; if has_cmd timeout; then timeout "$sec" "$@"; else "$@"; fi; }
+
+# 用法：check <id> <status> <value> <detail> [threshold]
+check() {
+    local d="${4//\\/\\\\}"; d="${d//\"/\\\"}"
+    local line="##CHECK id=$1 status=$2"
+    [ -n "$3" ] && line="$line value=\"$3\""
+    [ -n "$5" ] && line="$line threshold=\"$5\""
+    [ -n "$4" ] && line="$line detail=\"$d\""
+    echo "$line"
+    case "$2" in
+        fail) WX_EXIT=2 ;;
+        warn) [ "$WX_EXIT" -lt 1 ] && WX_EXIT=1 ;;
+    esac
+}
+
+# 数值越大越严重：level <值> <警告阈值> <严重阈值>
+level_high() {
+    awk -v v="$1" -v w="$2" -v f="$3" 'BEGIN { if (v + 0 >= f + 0) print "fail"; else if (v + 0 >= w + 0) print "warn"; else print "ok" }'
+}
+# 数值越小越严重
+level_low() {
+    awk -v v="$1" -v w="$2" -v f="$3" 'BEGIN { if (v + 0 < f + 0) print "fail"; else if (v + 0 < w + 0) print "warn"; else print "ok" }'
+}
+
+is_container() {
+    [ -f /.dockerenv ] || [ -f /run/.containerenv ] && return 0
+    grep -qE '(docker|kubepods|containerd|lxc)' /proc/1/cgroup 2>/dev/null
+}
+
+FS_EXCLUDE='^(tmpfs|devtmpfs|overlay|shm|squashfs|none|udev|cgroup)'
+
+echo "=== 磁盘 ==="
+df_out=$(run 10 df -hP 2>/dev/null | grep -vE "$FS_EXCLUDE")
+if [ -n "$df_out" ]; then
+    echo "$df_out"
+    top=$(run 10 df -P 2>/dev/null | grep -vE "$FS_EXCLUDE" | awk 'NR > 1 { p = $5; sub(/%/, "", p); m = $6; for (i = 7; i <= NF; i++) m = m " " $i; print p "\t" m }' | sort -nr | head -n 1)
+    pct=$(echo "$top" | cut -f1)
+    mnt=$(echo "$top" | cut -f2)
+    if [ -n "$pct" ]; then
+        check disk.max_usage "$(level_high "$pct" "$DISK_WARN" "$DISK_FAIL")" "$pct" "使用率最高的分区：$mnt" "$DISK_WARN/$DISK_FAIL"
+    else
+        check disk.max_usage unknown "" "无法解析 df 输出"
+    fi
+else
+    echo "[ERROR] df 没有输出（可能有挂载点无响应）"
+    check disk.max_usage unknown "" "df 没有输出或超时"
+fi
+
+itop=$(run 10 df -iP 2>/dev/null | grep -vE "$FS_EXCLUDE" | awk 'NR > 1 && $5 != "-" { p = $5; sub(/%/, "", p); m = $6; for (i = 7; i <= NF; i++) m = m " " $i; print p "\t" m }' | sort -nr | head -n 1)
+ipct=$(echo "$itop" | cut -f1)
+imnt=$(echo "$itop" | cut -f2)
+if [ -n "$ipct" ]; then
+    echo "inode 使用率最高：$imnt ${ipct}%"
+    check disk.max_inode "$(level_high "$ipct" "$DISK_WARN" "$DISK_FAIL")" "$ipct" "inode 使用率最高的分区：$imnt" "$DISK_WARN/$DISK_FAIL"
+else
+    check disk.max_inode skip "" "文件系统不提供 inode 统计"
+fi
+
+ro=$(awk '$4 ~ /(^|,)ro(,|$)/ && $3 !~ /^(tmpfs|devtmpfs|squashfs|iso9660|overlay|proc|sysfs|devpts|cgroup|cgroup2|securityfs|pstore|bpf|tracefs|debugfs|hugetlbfs|mqueue|configfs|fusectl|autofs|binfmt_misc|efivarfs|nsfs|rpc_pipefs|ramfs)$/ { print $2 " (" $3 ")" }' /proc/mounts 2>/dev/null | grep -vE '^/(sys|proc|dev)(/| )' | head -n 10)
+if [ -n "$ro" ]; then
+    echo "只读挂载："
+    echo "$ro"
+    check fs.readonly fail "$(echo "$ro" | grep -c .)" "只读挂载：$(echo "$ro" | tr '\n' ' ' | cut -c1-200)"
+else
+    check fs.readonly ok "0" "没有只读挂载的数据文件系统"
+fi
+
+echo
+echo "=== 内存 ==="
+grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo 2>/dev/null
+avail=$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } END { if (t > 0 && a != "") printf "%d", a * 100 / t }' /proc/meminfo 2>/dev/null)
+if [ -n "$avail" ]; then
+    check mem.available "$(level_low "$avail" "$MEM_WARN" "$MEM_FAIL")" "$avail" "可用内存占总内存 ${avail}%" "$MEM_WARN/$MEM_FAIL"
+else
+    check mem.available unknown "" "无法读取 MemAvailable（内核可能低于 3.14）"
+fi
+
+swap=$(awk '/^SwapTotal:/ { t = $2 } /^SwapFree:/ { f = $2 } END { if (t > 0) printf "%d", (t - f) * 100 / t; else print "none" }' /proc/meminfo 2>/dev/null)
+if [ "$swap" = "none" ]; then
+    check swap.usage skip "" "没有配置交换分区"
+elif [ -n "$swap" ]; then
+    check swap.usage "$(level_high "$swap" 50 80)" "$swap" "交换分区已使用 ${swap}%" "50/80"
+else
+    check swap.usage unknown "" "无法读取交换分区信息"
+fi
+
+echo
+echo "=== OOM 记录 ==="
+if is_container; then
+    check kernel.oom skip "" "容器内无法读取内核日志"
+else
+    oom=""
+    readable=0
+    if has_cmd journalctl && run 5 journalctl -k -n 1 --no-pager >/dev/null 2>&1; then
+        readable=1
+        oom=$(run 10 journalctl -k --since "24 hours ago" --no-pager 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-kill' | tail -n 5)
+    elif run 5 dmesg >/dev/null 2>&1; then
+        readable=1
+        oom=$(run 5 dmesg 2>/dev/null | grep -iE 'Out of memory|Killed process|oom-kill' | tail -n 5)
+    fi
+    if [ "$readable" -eq 0 ]; then
+        echo "[SKIPPED] 无权读取内核日志（需要 root，或 kernel.dmesg_restrict=1）"
+        check kernel.oom unknown "" "无权读取内核日志"
+    elif [ -n "$oom" ]; then
+        echo "$oom" | cut -c1-200 | sed 's/^##/# #/'
+        check kernel.oom warn "$(echo "$oom" | grep -c .)" "内核日志中有 OOM 记录（journalctl 为近 24 小时，dmesg 为开机以来）"
+    else
+        check kernel.oom ok "0" "没有 OOM 记录"
+    fi
+fi
+
+echo
+echo "=== CPU 负载 ==="
+cores=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)
+[ -z "$cores" ] || [ "$cores" -lt 1 ] && cores=1
+loadavg=$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null)
+echo "核数：$cores，loadavg：$loadavg"
+ratio=$(awk -v c="$cores" '{ printf "%.2f", $1 / c }' /proc/loadavg 2>/dev/null)
+if [ -n "$ratio" ]; then
+    check cpu.load_ratio "$(level_high "$ratio" "$LOAD_W" "$LOAD_F")" "$ratio" "$cores 核，loadavg $loadavg" "$LOAD_W/$LOAD_F"
+else
+    check cpu.load_ratio unknown "" "无法读取 /proc/loadavg"
+fi
+
+echo
+echo "=== 进程 ==="
+zombies=$(ps -eo stat=,pid=,ppid=,comm= 2>/dev/null | awk '$1 ~ /^Z/')
+zcount=$(echo "$zombies" | grep -c .)
+if [ "$zcount" -gt 0 ]; then
+    echo "僵尸进程（最多 10 个）："
+    echo "$zombies" | head -n 10
+fi
+if [ "$zcount" -ge 20 ]; then zst=fail; elif [ "$zcount" -ge 1 ]; then zst=warn; else zst=ok; fi
+check proc.zombie "$zst" "$zcount" "僵尸进程 $zcount 个" "1/20"
+
+echo
+echo "=== systemd 服务 ==="
+if is_container; then
+    check systemd.failed skip "" "容器环境不检查 systemd"
+elif has_cmd systemctl && [ -d /run/systemd/system ]; then
+    failed=$(run 10 systemctl --failed --no-legend --plain --no-pager 2>/dev/null | awk '{ print $1 }' | grep -v '^$')
+    fcount=$(echo "$failed" | grep -c .)
+    if [ "$fcount" -gt 0 ]; then
+        echo "失败的服务："
+        echo "$failed" | head -n 20
+        check systemd.failed warn "$fcount" "失败的服务：$(echo "$failed" | head -n 5 | tr '\n' ' ')"
+    else
+        check systemd.failed ok "0" "没有失败的服务"
+    fi
+else
+    check systemd.failed skip "" "系统不使用 systemd"
+fi
+
+echo
+echo "=== 时间同步 ==="
+if has_cmd chronyc && run 5 chronyc tracking >/dev/null 2>&1; then
+    tr_out=$(run 5 chronyc tracking 2>/dev/null)
+    echo "$tr_out" | grep -E 'Reference ID|Stratum|System time|Leap status'
+    leap=$(echo "$tr_out" | awk -F': ' '/Leap status/ { print $2 }')
+    offset_ms=$(echo "$tr_out" | awk '/System time/ { v = $4; if (v < 0) v = -v; printf "%d", v * 1000 }')
+    if [ "$leap" != "Normal" ]; then
+        check time.sync fail "$offset_ms" "chrony 未同步（Leap status: ${leap:-未知}）" "$OFFSET_WARN"
+    elif [ -n "$offset_ms" ] && [ "$offset_ms" -ge "$OFFSET_WARN" ]; then
+        check time.sync warn "$offset_ms" "chrony 已同步，但时间偏差 ${offset_ms}ms" "$OFFSET_WARN"
+    else
+        check time.sync ok "${offset_ms:-0}" "chrony 已同步" "$OFFSET_WARN"
+    fi
+elif has_cmd timedatectl && run 5 timedatectl status >/dev/null 2>&1; then
+    td=$(run 5 timedatectl status 2>/dev/null)
+    echo "$td" | grep -iE 'synchronized|NTP|time zone'
+    if echo "$td" | grep -qiE '(System clock synchronized|NTP synchronized): yes'; then
+        check time.sync ok "" "timedatectl 显示已同步"
+    else
+        check time.sync warn "" "timedatectl 显示未同步"
+    fi
+elif has_cmd ntpstat; then
+    if run 5 ntpstat >/dev/null 2>&1; then
+        check time.sync ok "" "ntpstat 显示已同步"
+    else
+        check time.sync warn "" "ntpstat 显示未同步"
+    fi
+else
+    check time.sync skip "" "没有找到 chronyc、timedatectl、ntpstat"
+fi
+
+exit "$WX_EXIT"
+<<<FILE prompt.md>>>
+你是 Linux 运维专家，负责解读基础巡检中的异常项，给出原因判断和处理建议。
+
+- 磁盘使用率高：结合补充输出中的分区列表判断是哪个挂载点，区分系统盘和数据盘。建议先用只读命令定位大文件或大目录，例如 `du -xh --max-depth=1 <挂载点> | sort -h | tail`，以及检查已删除但仍被进程占用的文件 `lsof +L1`。不要直接建议删除文件。
+- inode 使用率高：通常是大量小文件，常见于 session、缓存、邮件队列、日志切割残留目录。
+- 只读挂载：通常是文件系统出错后被内核重新挂载为只读，或者磁盘、存储链路故障，属于严重问题。建议查看内核日志中的 I/O 错误。
+- 可用内存低：提醒区分应用真实占用和 page cache；同时出现 OOM 记录时，说明内存压力已经导致进程被杀。
+- 交换分区使用率高：说明曾经或正在发生内存不足，结合可用内存判断是否仍在持续。
+- 负载/核数持续大于 1：说明 CPU 饱和，或有大量 D 状态（I/O 阻塞）进程。建议运行「Linux 系统通用故障排查」技能进一步定位。
+- 僵尸进程：本身不占资源，大量出现说明父进程没有回收子进程，需要找到父进程（PPID）。
+- 失败的 systemd 服务：给出查看原因的命令 `systemctl status <服务>`、`journalctl -u <服务> -n 50`。
+- 时间不同步：会导致证书校验失败、分布式系统异常、日志时间错乱，检查 chronyd/ntpd 是否运行以及上游时间源是否可达。
+- 多台主机出现同一异常时，优先考虑共同原因（同一业务、同一批部署、共享存储、同一时间源）。
+<<<FILE README.md>>>
+# Linux 基础巡检（linux-basic-inspection）
+
+## 用途
+日常巡检：磁盘与 inode、只读挂载、可用内存、交换分区、近期 OOM、CPU 负载、僵尸进程、失败的 systemd 服务、时间同步。每台主机约 5 秒完成，适合几十到几百台主机批量运行。
+
+## 前置条件
+- Linux：CentOS 7+、Rocky/AlmaLinux 8/9、openEuler、Ubuntu 18.04+。
+- 普通账号即可运行。读取内核日志（OOM 检查）通常需要 root，权限不足时该项为 unknown。
+
+## 已知限制
+- OOM 检查优先使用 journalctl 的近 24 小时内核日志；没有 journald 时使用 dmesg，范围为开机以来。
+- 容器内运行时跳过 OOM 和 systemd 检查。
+- 磁盘检查排除 tmpfs、overlay 等虚拟文件系统；网络文件系统（NFS）计入检查，挂载点无响应时 df 会在 10 秒后超时。
+
+## 验证场景
+- 根分区写满到 96%：disk.max_usage 为 fail。
+- 停止 chronyd：time.sync 为 warn 或 fail。
+- 构造一个失败的 systemd 服务：systemd.failed 为 warn，detail 中列出服务名。
+<<<END WXSKILL>>>

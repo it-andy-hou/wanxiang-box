@@ -1,6 +1,7 @@
 // 远程终端会话测试：在本机回环地址启动 ssh2 Server，端到端验证 TerminalSessionManager
 // 覆盖：密码/键盘交互/临时密码认证、PTY 尺寸与 resize、输出合并、流控、退出码、
-//       主机指纹 TOFU、认证失败、窗口销毁清理、会话上限
+//       主机指纹 TOFU、认证失败、窗口销毁清理、会话上限、
+//       当前目录查询（环境变量定位）与 SFTP 上传/下载/取消
 // 用法：node scripts/test-terminal-session.js
 'use strict';
 const os = require('os');
@@ -9,6 +10,7 @@ const fs = require('fs');
 const assert = require('assert');
 const { EventEmitter } = require('events');
 const { Server, Client, utils } = require('ssh2');
+const { STATUS_CODE, flagsToString } = utils.sftp;
 const { SSHService } = require('../src/main/sshService');
 const {
     TerminalSessionManager, KnownHostsStore, fingerprintOf, parseKeyType, constants
@@ -23,6 +25,58 @@ function ok(cond, name) {
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wx-term-test-'));
 const BIG_BYTES = 6 * 1024 * 1024;
+// 模拟远端文件系统：直接映射到本机临时目录（远端路径即本机绝对路径）
+const remoteRoot = path.join(tmpDir, 'remote');
+fs.mkdirSync(path.join(remoteRoot, 'app'), { recursive: true });
+
+// 最小 SFTP 服务端：满足 fastPut / fastGet / stat / unlink
+function serveSftp(sftp, serverState) {
+    const handles = new Map();
+    let seq = 0;
+    const attrsOf = (st) => ({ mode: st.mode, uid: st.uid, gid: st.gid, size: st.size, atime: Math.floor(st.atimeMs / 1000), mtime: Math.floor(st.mtimeMs / 1000) });
+    const status = (reqid, err) => sftp.status(reqid, err ? (err.code === 'ENOENT' ? STATUS_CODE.NO_SUCH_FILE : STATUS_CODE.FAILURE) : STATUS_CODE.OK);
+    sftp.on('OPEN', (reqid, filename, flags) => {
+        try {
+            const fd = fs.openSync(filename, flagsToString(flags));
+            const h = Buffer.alloc(4);
+            h.writeUInt32BE(++seq);
+            handles.set(seq, fd);
+            sftp.handle(reqid, h);
+        } catch (e) { status(reqid, e); }
+    });
+    const fdOf = (h) => handles.get(h.readUInt32BE(0));
+    sftp.on('WRITE', (reqid, h, offset, data) => {
+        const delay = serverState.writeDelayMs || 0;
+        setTimeout(() => {
+            try { fs.writeSync(fdOf(h), data, 0, data.length, offset); status(reqid); } catch (e) { status(reqid, e); }
+        }, delay);
+    });
+    sftp.on('READ', (reqid, h, offset, len) => {
+        const buf = Buffer.alloc(len);
+        const n = fs.readSync(fdOf(h), buf, 0, len, offset);
+        n > 0 ? sftp.data(reqid, buf.subarray(0, n)) : sftp.status(reqid, STATUS_CODE.EOF);
+    });
+    sftp.on('FSTAT', (reqid, h) => sftp.attrs(reqid, attrsOf(fs.fstatSync(fdOf(h)))));
+    const statReq = (reqid, p) => { try { sftp.attrs(reqid, attrsOf(fs.statSync(p))); } catch (e) { status(reqid, e); } };
+    sftp.on('STAT', statReq);
+    sftp.on('LSTAT', statReq);
+    sftp.on('CLOSE', (reqid, h) => {
+        const id = h.readUInt32BE(0);
+        try { fs.closeSync(handles.get(id)); } catch (e) { /* ignore */ }
+        handles.delete(id);
+        status(reqid);
+    });
+    sftp.on('REMOVE', (reqid, p) => { try { fs.unlinkSync(p); status(reqid); } catch (e) { status(reqid, e); } });
+}
+
+/** 解析 sh 单引号参数（只用于测试中的 cp 命令） */
+function shArgs(cmd) {
+    const out = [];
+    const re = /'((?:[^']|'\\'')*)'/g;
+    let m;
+    while ((m = re.exec(cmd)) !== null) out.push(m[1].replace(/'\\''/g, "'"));
+    return out;
+}
 
 // ---------------- 测试用 SSH 服务器 ----------------
 function startServer(hostKeyPem) {
@@ -44,6 +98,35 @@ function startServer(hostKeyPem) {
         conn.on('ready', () => {
             conn.on('session', (accept) => {
                 const session = accept();
+                const env = {};
+                session.on('env', (acceptEnv, reject, info) => {
+                    env[info.key] = info.val;
+                    serverState.env = { ...env };
+                    acceptEnv && acceptEnv();
+                });
+                session.on('exec', (acceptExec, reject, info) => {
+                    const stream = acceptExec();
+                    serverState.execs = (serverState.execs || 0) + 1;
+                    const cmd = info.command;
+                    const m = /LC_WXBOX_SID=([0-9a-f-]+)/.exec(cmd);
+                    if (m) {
+                        // 模拟 /proc 查询：只有 shell 通道带了相同会话 id 时才能定位到目录
+                        let out = 'H:/home/u\n';
+                        if (serverState.env && serverState.env.LC_WXBOX_SID === m[1] && !serverState.rejectEnv) {
+                            out += `P:4242\nC:${serverState.cwd}\n`;
+                        }
+                        serverState.lastCwdScript = cmd;
+                        stream.write(out);
+                        stream.exit(0);
+                    } else if (cmd.startsWith('cp -p ')) {
+                        const [src, dst] = shArgs(cmd);
+                        try { fs.copyFileSync(src, dst); stream.exit(0); } catch (e) { stream.stderr.write(e.message); stream.exit(1); }
+                    } else {
+                        stream.exit(127);
+                    }
+                    stream.end();
+                });
+                session.on('sftp', (acceptSftp) => serveSftp(acceptSftp(), serverState));
                 session.on('pty', (acceptPty, reject, info) => {
                     serverState.ptys.push({ cols: info.cols, rows: info.rows, term: info.term });
                     acceptPty && acceptPty();
@@ -235,6 +318,80 @@ const sleep = (ms) => new Promise(r => setTimeout(r, ms));
     const zAfter = wc.messages.filter(m => m.channel === 'terminal:status' && m.payload.zmodem).length;
     ok(zAfter === zBefore && serverState.zmodemCancels === 2, '冷却期内不重复取消和提示');
     s1.zmodemCooldownUntil = 0;
+
+    // [2c] 当前目录与文件传输
+    console.info('[2c] 当前目录与 SFTP 传输');
+    ok(serverState.env && serverState.env.LC_WXBOX_SID === sid, 'shell 通道携带会话 id 环境变量');
+    serverState.cwd = path.join(remoteRoot, 'app');
+    const cwd1 = await s1.getCwd();
+    ok(cwd1.cwd === serverState.cwd && cwd1.source === 'proc' && cwd1.home === '/home/u', `识别当前目录 ${cwd1.source}`);
+    ok(s1.shellPid === '4242', '缓存 shell pid');
+    await s1.getCwd();
+    ok(serverState.lastCwdScript.includes(`pid='\\''4242'\\''`), '再次查询时带上缓存的 pid');
+    ok(/^sh -c '/.test(serverState.lastCwdScript), '查询脚本经 sh -c 执行，不依赖用户登录 shell 语法');
+
+    // OSC 7 优先
+    s1._enqueue(Buffer.from('\x1b]7;file://host/data/%E4%B8%AD%E6%96%87\x07', 'latin1'));
+    ok((await s1.getCwd()).cwd === '/data/中文', 'OSC 7 上报的目录优先并做 URL 解码');
+    s1.osc7Cwd = null;
+
+    // sshd 不接受环境变量：只返回家目录
+    serverState.rejectEnv = true;
+    const cwd2 = await s1.getCwd();
+    ok(cwd2.cwd === null && cwd2.home === '/home/u', '无法定位 shell 时返回 null 与家目录');
+    serverState.rejectEnv = false;
+
+    // 上传：新文件 + 已存在文件（备份后覆盖）
+    const localDir = path.join(tmpDir, 'local');
+    fs.mkdirSync(localDir);
+    const fa = path.join(localDir, 'a.conf');
+    const fb = path.join(localDir, 'b 空格.txt');
+    fs.writeFileSync(fa, 'new-a');
+    fs.writeFileSync(fb, Buffer.alloc(300 * 1024, 'b'));
+    fs.writeFileSync(path.join(serverState.cwd, 'a.conf'), 'old-a');
+    const up = await s1.upload({ transferId: 't1', files: [fa, fb], remoteDir: serverState.cwd, conflictStrategy: 'backup' });
+    ok(up.success && up.results.every(r => r.status === 'success'), '上传 2 个文件成功');
+    ok(fs.readFileSync(path.join(serverState.cwd, 'a.conf'), 'utf8') === 'new-a', '同名文件被覆盖为新内容');
+    const bak = up.results[0].backupPath;
+    ok(bak && /a\.conf\.bak\.\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/.test(bak) && fs.readFileSync(bak, 'utf8') === 'old-a', '原文件按 .bak.时间戳 备份');
+    ok(fs.statSync(path.join(serverState.cwd, 'b 空格.txt')).size === 300 * 1024, '含空格文件名完整上传');
+    const evs = wc.messages.filter(m => m.channel === 'terminal:transfer' && m.payload.transferId === 't1').map(m => m.payload.phase);
+    ok(evs[0] === 'start' && evs.includes('progress') && evs[evs.length - 1] === 'done', '推送 start/progress/done 进度事件');
+
+    const skip = await s1.upload({ transferId: 't2', files: [fa], remoteDir: serverState.cwd, conflictStrategy: 'skip' });
+    ok(skip.success && skip.results[0].status === 'skipped', '同名策略 skip 跳过已存在文件');
+    const noDir = await s1.upload({ transferId: 't3', files: [fa], remoteDir: path.join(remoteRoot, 'nope'), conflictStrategy: 'backup' }).catch(e => e);
+    ok(noDir instanceof Error && /目标目录不存在/.test(noDir.message), '目标目录不存在时报错，不自动创建');
+    const dirUp = await s1.upload({ transferId: 't4', files: [localDir], remoteDir: serverState.cwd }).catch(e => e);
+    ok(dirUp instanceof Error && /文件夹/.test(dirUp.message), '拒绝上传文件夹');
+
+    // 下载：同名加序号、不存在、目录
+    const dlDir = path.join(tmpDir, 'downloads');
+    const d1 = await s1.download({ transferId: 'd1', remotePath: path.join(serverState.cwd, 'b 空格.txt'), localDir: dlDir });
+    ok(d1.success && fs.statSync(d1.localPath).size === 300 * 1024, '下载文件完整');
+    const d2 = await s1.download({ transferId: 'd2', remotePath: path.join(serverState.cwd, 'b 空格.txt'), localDir: dlDir });
+    ok(d2.success && path.basename(d2.localPath) === 'b 空格 (1).txt', '本地同名时追加序号');
+    ok(!fs.readdirSync(dlDir).some(n => n.endsWith('.wxdownload')), '不残留临时文件');
+    const d3 = await s1.download({ transferId: 'd3', remotePath: path.join(serverState.cwd, 'missing.log'), localDir: dlDir });
+    ok(!d3.success && d3.code === 'ENOENT', '远端文件不存在返回 ENOENT');
+    const d4 = await s1.download({ transferId: 'd4', remotePath: serverState.cwd, localDir: dlDir });
+    ok(!d4.success && d4.code === 'EISDIR', '远端是目录返回 EISDIR');
+
+    // 取消上传：删除半截文件，同一会话仍可继续传输
+    const fbig = path.join(localDir, 'big.bin');
+    fs.writeFileSync(fbig, Buffer.alloc(4 * 1024 * 1024, 'z'));
+    serverState.writeDelayMs = 20;
+    const pUp = s1.upload({ transferId: 't5', files: [fbig], remoteDir: serverState.cwd });
+    await waitFor(wc, (ch, p) => ch === 'terminal:transfer' && p.transferId === 't5' && p.phase === 'progress', 8000, '上传进度');
+    ok(s1.cancelTransfer('t5'), 'cancelTransfer 找到进行中的传输');
+    const cUp = await pUp;
+    serverState.writeDelayMs = 0;
+    ok(cUp.cancelled && cUp.results[0].status === 'cancelled', '上传被取消');
+    await sleep(300);
+    ok(!fs.existsSync(path.join(serverState.cwd, 'big.bin')), '取消后删除传了一半的远端文件');
+    ok(s1.state === 'ready', '取消传输不影响终端会话');
+    const again = await s1.upload({ transferId: 't6', files: [fa], remoteDir: serverState.cwd, conflictStrategy: 'overwrite' });
+    ok(again.success, '取消后可再次上传');
 
     // [3] 流控：不 ack 时暂停，ack 后恢复并收齐
     console.info('[3] 流控');

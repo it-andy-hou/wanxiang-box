@@ -1,0 +1,348 @@
+<<<WXSKILL spec=1>>>
+<<<FILE skill.yaml>>>
+spec_version: 1
+id: linux-rca
+name: Linux 系统通用故障排查
+version: 1.0.0
+mode: report
+description: >-
+  只读采集负载、内存与 OOM、磁盘与 I/O、进程与 D 状态、网络连接与丢包、时间同步、内核与系统日志、近期变更，定位主机层面的常见故障。
+author: wanxiang
+tags: [故障排查, Linux]
+
+applies_to:
+  os: [linux]
+  requires_root: false
+  commands: []
+
+params:
+  - key: CMD_TIMEOUT
+    label: 单条命令超时(秒)
+    type: int
+    default: "5"
+    min: 1
+    max: 30
+  - key: SINCE_MINUTES
+    label: 日志时间窗口(分钟)
+    type: int
+    default: "15"
+    min: 1
+    max: 1440
+    help: journalctl 错误日志与 /etc 变更的回溯时间
+
+scripts:
+  - file: scripts/01_system.sh
+    title: 系统资源与进程
+    timeout_sec: 90
+  - file: scripts/02_network_logs.sh
+    title: 网络、日志与近期变更
+    timeout_sec: 90
+
+ai:
+  prompt: prompt.md
+  max_input_chars: 40000
+  multi_host: merged
+<<<FILE scripts/01_system.sh>>>
+#!/usr/bin/env bash
+# 由 docs/scirpts+ai/rca_collector.sh v3.8 改造：参数改为环境变量、去掉日志落盘、统一分段标题、进程命令行脱敏
+# 耗时预算（最坏情况，CMD_TIMEOUT=5）：iostat 5s + find oom_score 5s + dmesg 5s + 其余 ≈ 30s，timeout_sec 为 90
+export LC_ALL=C
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+T=${CMD_TIMEOUT:-5}
+case "$T" in ''|*[!0-9]*) T=5 ;; esac
+
+has_cmd() { command -v "$1" >/dev/null 2>&1; }
+run() { local sec="$1"; shift; if has_cmd timeout; then timeout "$sec" "$@"; else "$@"; fi; }
+section() { echo; echo "=== $1 ==="; }
+sanitize() { sed 's/^##/# #/'; }
+# 进程命令行中常带口令（mysql -p、--password=、token=），输出前替换
+redact_args() {
+    sed -E -e 's/((password|passwd|pwd|secret|token|apikey|api[_-]key|access[_-]?key)[^=:[:space:]]*[=:])[^[:space:]]+/\1***/Ig' \
+           -e 's/(^|[[:space:]])-p[^[:space:]]+/\1-p***/g'
+}
+# 读取标准输入，为空时输出说明
+or_nodata() {
+    local data
+    data=$(cat)
+    if [ -n "$data" ]; then echo "$data"; else echo "[INFO] ${1:-无数据}"; fi
+}
+
+is_container() {
+    [ -f /.dockerenv ] || [ -f /run/.containerenv ] && return 0
+    grep -qE '(docker|kubepods|containerd|lxc)' /proc/1/cgroup 2>/dev/null
+}
+
+DMESG_OK=0
+DMESG_T=""
+if run "$T" dmesg >/dev/null 2>&1; then
+    DMESG_OK=1
+    run "$T" dmesg -T >/dev/null 2>&1 && DMESG_T="-T"
+fi
+
+section "主机与环境"
+echo "Time       : $(date '+%Y-%m-%d %H:%M:%S %Z')"
+echo "Hostname   : $(hostname 2>/dev/null || echo unknown)"
+echo "OS Release : $(awk -F= '/^PRETTY_NAME/ { gsub(/"/, "", $2); print $2 }' /etc/os-release 2>/dev/null || echo N/A)"
+echo "Kernel     : $(uname -r 2>/dev/null)"
+echo "Uptime     : $(uptime 2>/dev/null)"
+if [ "$(id -u)" -eq 0 ]; then echo "User       : root"; else echo "User       : $(id -un)（非 root，部分数据可能不可读）"; fi
+if is_container; then echo "Environment: container"; else echo "Environment: host/vm"; fi
+
+section "CPU 与负载"
+cores=$(nproc 2>/dev/null || grep -c '^processor' /proc/cpuinfo 2>/dev/null)
+[ -z "$cores" ] && cores=1
+echo "Logical CPU Cores: $cores"
+if [ -r /proc/loadavg ]; then
+    load1=$(awk '{ print $1 }' /proc/loadavg)
+    ratio=$(awk -v l="$load1" -v c="$cores" 'BEGIN { printf "%.2f", l / c }')
+    echo "LoadAvg: $(cut -d' ' -f1-3 /proc/loadavg)，1 分钟负载/核数：$ratio"
+    if awk -v r="$ratio" 'BEGIN { exit !(r >= 2) }'; then echo "[CRIT] 1 分钟负载达到核数的 2 倍以上"
+    elif awk -v r="$ratio" 'BEGIN { exit !(r >= 1) }'; then echo "[WARN] 1 分钟负载超过核数"; fi
+fi
+if has_cmd mpstat; then
+    echo "--- mpstat 1 秒采样 ---"
+    run "$T" mpstat 1 1 2>/dev/null | tail -n 3
+fi
+
+section "内存与 OOM"
+if has_cmd free; then free -m; else grep -E 'MemTotal|MemFree|MemAvailable|Buffers|^Cached|SwapTotal|SwapFree' /proc/meminfo; fi
+grep -E '^(Dirty|Writeback):' /proc/meminfo 2>/dev/null
+avail=$(awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 } END { if (t > 0 && a != "") printf "%d", a * 100 / t }' /proc/meminfo 2>/dev/null)
+if [ -n "$avail" ]; then
+    if [ "$avail" -lt 5 ]; then echo "[CRIT] 可用内存仅剩 ${avail}%"
+    elif [ "$avail" -lt 15 ]; then echo "[WARN] 可用内存偏低（${avail}%）"; fi
+fi
+echo "--- OOM 打分最高的 5 个进程 ---"
+for f in /proc/[0-9]*/oom_score; do
+    s=$(cat "$f" 2>/dev/null) || continue
+    p=${f#/proc/}; p=${p%/oom_score}
+    echo "$s $p"
+done 2>/dev/null | sort -nr | head -n 5 | while read -r score pid; do
+    cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | cut -c1-100)
+    echo "Score: $score | PID: $pid | Cmd: ${cmd:-N/A}"
+done | redact_args | sanitize
+echo "--- OOM Killer 记录 ---"
+if [ "$DMESG_OK" -eq 1 ]; then
+    oom=$(run "$T" dmesg $DMESG_T 2>/dev/null | grep -iE 'oom[-_]killer|killed process|out of memory' | tail -n 10)
+    if [ -n "$oom" ]; then echo "[CRIT] 内核日志中有 OOM Killer 记录"; echo "$oom" | cut -c1-200 | sanitize; else echo "[INFO] 没有 OOM 记录"; fi
+else
+    echo "[SKIPPED] 无权读取 dmesg（需要 root，或 kernel.dmesg_restrict=1）"
+fi
+
+section "文件系统与 I/O"
+FS_EXCLUDE='^(tmpfs|devtmpfs|squashfs|iso9660|overlay|shm|proc|sysfs|devpts|cgroup|none|udev)'
+df_out=$(run "$T" df -hP 2>/dev/null | grep -vE "$FS_EXCLUDE")
+if [ -n "$df_out" ]; then
+    echo "$df_out"
+    echo "$df_out" | awk 'NR > 1 { p = $(NF - 1); sub(/%/, "", p); if (p + 0 >= 90) print "[WARN] 磁盘使用率 >= 90%：" $NF "（" p "%）" }'
+else
+    echo "[ERROR] df 没有输出或超时（可能有网络文件系统无响应）"
+fi
+echo "--- inode ---"
+run "$T" df -iP 2>/dev/null | grep -vE "$FS_EXCLUDE" | awk 'NR == 1 { print; next } { p = $(NF - 1); sub(/%/, "", p); print; if (p + 0 >= 90) print "[WARN] inode 使用率 >= 90%：" $NF "（" p "%）" }'
+echo "--- 只读挂载 ---"
+awk '$4 ~ /(^|,)ro(,|$)/ && $3 !~ /^(tmpfs|devtmpfs|squashfs|iso9660|overlay|proc|sysfs|devpts|cgroup|cgroup2|securityfs|pstore|bpf|tracefs|debugfs|hugetlbfs|mqueue|configfs|autofs|binfmt_misc|efivarfs|nsfs|ramfs)$/ { print "[WARN] 只读挂载：" $2 "（" $3 "）" }' /proc/mounts 2>/dev/null | grep -vE '：/(sys|proc|dev)' | or_nodata "没有只读挂载的数据文件系统"
+echo "--- I/O 与 iowait ---"
+if has_cmd iostat; then
+    run "$T" iostat -xz 1 2 2>/dev/null | awk '/avg-cpu/ { n++ } n == 2 { print }'
+else
+    echo "[SKIPPED] 未安装 iostat（sysstat），改为显示 /proc/diskstats 累计值"
+    awk '$3 ~ /^(sd|vd|nvme|xvd|hd)[a-z0-9]*$/ { print $3, "reads:", $4, "writes:", $8, "io_in_progress:", $12 }' /proc/diskstats 2>/dev/null | head -n 10
+fi
+
+section "进程与异常状态"
+echo "--- CPU 占用前 10（ps 为生命周期平均值） ---"
+ps -eo pid,user,%cpu,%mem,stat,args --sort=-%cpu 2>/dev/null | head -n 11 | cut -c1-160 | redact_args | sanitize
+echo "--- 实时 CPU 占用前 10（top 第二次采样） ---"
+if has_cmd top; then
+    run "$T" top -b -n 2 -d 1 2>/dev/null | awk '/^top -/ { n++ } n == 2' | sed -n '7,17p' | cut -c1-160 | redact_args | sanitize
+fi
+echo "--- 内存占用前 10 ---"
+ps -eo pid,user,%mem,%cpu,rss,stat,args --sort=-%mem 2>/dev/null | head -n 11 | cut -c1-160 | redact_args | sanitize
+echo "--- 线程数前 5 ---"
+ps -eo nlwp,pid,user,args --sort=-nlwp 2>/dev/null | head -n 6 | cut -c1-160 | redact_args | sanitize
+echo "--- D 状态（不可中断睡眠）进程 ---"
+dproc=$(ps -eo state,pid,ppid,wchan:20,args 2>/dev/null | awk '$1 ~ /^D/' | head -n 20 | cut -c1-160 | redact_args | sanitize)
+if [ -n "$dproc" ]; then echo "[WARN] 有 $(echo "$dproc" | grep -c .) 个 D 状态进程（通常在等待 I/O）"; echo "$dproc"; else echo "[INFO] 没有 D 状态进程"; fi
+echo "--- 僵尸进程 ---"
+ps -eo state,pid,ppid,comm 2>/dev/null | awk '$1 ~ /^Z/' | head -n 10 | or_nodata "没有僵尸进程"
+echo "--- 文件句柄与进程数上限 ---"
+[ -r /proc/sys/fs/file-nr ] && awk '{ print "已分配句柄:", $1, "| 最大值:", $3 }' /proc/sys/fs/file-nr
+[ -r /proc/sys/kernel/pid_max ] && echo "pid_max: $(cat /proc/sys/kernel/pid_max)，当前进程数: $(ls -d /proc/[0-9]* 2>/dev/null | wc -l)"
+
+exit 0
+<<<FILE scripts/02_network_logs.sh>>>
+#!/usr/bin/env bash
+# 网络、日志与近期变更
+# 耗时预算（最坏情况，CMD_TIMEOUT=5）：ss/netstat 3×5s + 网卡两次采样 2s + chronyc 5s + journalctl 5s + dmesg 5s + find 5s + last 5s ≈ 45s，timeout_sec 为 90
+export LC_ALL=C
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:$PATH"
+
+T=${CMD_TIMEOUT:-5}
+case "$T" in ''|*[!0-9]*) T=5 ;; esac
+SINCE=${SINCE_MINUTES:-15}
+case "$SINCE" in ''|*[!0-9]*) SINCE=15 ;; esac
+
+has_cmd() { command -v "$1" >/dev/null 2>&1; }
+run() { local sec="$1"; shift; if has_cmd timeout; then timeout "$sec" "$@"; else "$@"; fi; }
+section() { echo; echo "=== $1 ==="; }
+sanitize() { sed 's/^##/# #/'; }
+or_nodata() {
+    local data
+    data=$(cat)
+    if [ -n "$data" ]; then echo "$data"; else echo "[INFO] ${1:-无数据}"; fi
+}
+is_container() {
+    [ -f /.dockerenv ] || [ -f /run/.containerenv ] && return 0
+    grep -qE '(docker|kubepods|containerd|lxc)' /proc/1/cgroup 2>/dev/null
+}
+
+section "网络连接"
+sysctl net.core.somaxconn net.ipv4.tcp_max_syn_backlog net.ipv4.ip_local_port_range fs.file-max 2>/dev/null
+echo "--- TCP 连接状态 ---"
+if has_cmd ss; then
+    run "$T" ss -s 2>/dev/null
+    run "$T" ss -ant 2>/dev/null | awk 'NR > 1 { c[$1]++ } END { for (s in c) printf "  %-12s %d\n", s, c[s] }' | sort -k2 -nr
+elif has_cmd netstat; then
+    run "$T" netstat -ant 2>/dev/null | awk '/^tcp/ { c[$6]++ } END { for (s in c) printf "  %-12s %d\n", s, c[s] }' | sort -k2 -nr
+else
+    echo "[INFO] 没有 ss/netstat，按 /proc/net/tcp 统计"
+    # 先把十六进制状态码映射为名称再计数（原脚本在计数后替换，计数中的数字也会被替换）
+    awk 'BEGIN { split("01 02 03 04 05 06 07 08 09 0A 0B", k, " "); split("ESTABLISHED SYN_SENT SYN_RECV FIN_WAIT1 FIN_WAIT2 TIME_WAIT CLOSE CLOSE_WAIT LAST_ACK LISTEN CLOSING", v, " "); for (i = 1; i <= 11; i++) n[k[i]] = v[i] }
+         FNR > 1 { st = n[toupper($4)]; if (st == "") st = $4; c[st]++ }
+         END { for (s in c) printf "  %-12s %d\n", s, c[s] }' /proc/net/tcp /proc/net/tcp6 2>/dev/null | sort -k2 -nr
+fi
+echo "--- 已建立连接最多的远端地址 (Top 10) ---"
+if has_cmd ss; then
+    run "$T" ss -nt state established 2>/dev/null | awk 'NR > 1 { n = split($NF, a, ":"); addr = substr($NF, 1, length($NF) - length(a[n]) - 1); c[addr]++ } END { for (k in c) print c[k], k }' | sort -nr | head -n 10
+elif has_cmd netstat; then
+    run "$T" netstat -nt 2>/dev/null | awk '$6 == "ESTABLISHED" { n = split($5, a, ":"); addr = substr($5, 1, length($5) - length(a[n]) - 1); c[addr]++ } END { for (k in c) print c[k], k }' | sort -nr | head -n 10
+fi
+echo "--- 监听队列溢出（累计值） ---"
+if [ -r /proc/net/netstat ]; then
+    awk '/^TcpExt:/ { if (!h) { for (i = 2; i <= NF; i++) name[i] = $i; h = 1 } else { for (i = 2; i <= NF; i++) if (name[i] ~ /^(ListenOverflows|ListenDrops|TCPTimeWaitOverflow|TCPBacklogDrop)$/) print name[i] ":", $i } }' /proc/net/netstat
+fi
+echo "--- 网卡错误与丢包（间隔 2 秒的增量） ---"
+if [ -r /proc/net/dev ]; then
+    a=$(awk 'NR > 2 { gsub(/:/, " "); print $1, $4, $5, $12, $13 }' /proc/net/dev)
+    sleep 2
+    b=$(awk 'NR > 2 { gsub(/:/, " "); print $1, $4, $5, $12, $13 }' /proc/net/dev)
+    printf '%s\n%s\n' "$a" "----" "$b" | awk '
+        $1 == "----" { second = 1; next }
+        !second { re[$1] = $2; rd[$1] = $3; te[$1] = $4; td[$1] = $5; next }
+        { dre = $2 - re[$1]; drd = $3 - rd[$1]; dte = $4 - te[$1]; dtd = $5 - td[$1]
+          if ($2 + $3 + $4 + $5 > 0) printf "%-10s 累计 RxErr:%s RxDrop:%s TxErr:%s TxDrop:%s | 2 秒增量 RxErr:%d RxDrop:%d TxErr:%d TxDrop:%d\n", $1, $2, $3, $4, $5, dre, drd, dte, dtd
+          if (dre + drd + dte + dtd > 0) print "[WARN] 网卡 " $1 " 正在出现错误或丢包" }' | or_nodata "所有网卡没有错误或丢包"
+fi
+
+section "时间同步"
+if has_cmd chronyc; then
+    run "$T" chronyc tracking 2>/dev/null | or_nodata "chronyc 没有输出（chronyd 可能未运行）"
+elif has_cmd timedatectl; then
+    run "$T" timedatectl status 2>/dev/null | grep -iE 'synchronized|service|NTP'
+elif has_cmd ntpstat; then
+    run "$T" ntpstat 2>&1
+else
+    echo "[SKIPPED] 没有找到 chronyc、timedatectl、ntpstat"
+fi
+
+section "系统日志与内核错误"
+if is_container; then
+    echo "[SKIPPED] 容器环境不检查 systemd 和 journal"
+else
+    echo "--- 失败的 systemd 服务 ---"
+    if has_cmd systemctl && [ -d /run/systemd/system ]; then
+        run "$T" systemctl --failed --no-pager --no-legend --plain 2>/dev/null | or_nodata "没有失败的服务"
+    fi
+    echo "--- journal 错误（近 ${SINCE} 分钟，最多 30 条） ---"
+    if has_cmd journalctl; then
+        run "$T" journalctl -p err..warning --since "${SINCE} minutes ago" --no-pager -n 30 2>/dev/null | cut -c1-200 | sanitize | or_nodata "没有错误日志（或无权读取 journal）"
+    else
+        echo "[SKIPPED] 没有 journalctl"
+    fi
+fi
+echo "--- 内核错误（dmesg 最近 20 条） ---"
+if run "$T" dmesg >/dev/null 2>&1; then
+    flag=""
+    run "$T" dmesg -T >/dev/null 2>&1 && flag="-T"
+    run "$T" dmesg $flag --level=err,warn 2>/dev/null | grep -iE 'error|fail|oom|panic|oops|bug|i/o|hung|blocked' | tail -n 20 | cut -c1-200 | sanitize | or_nodata "没有内核错误"
+else
+    echo "[SKIPPED] 无权读取 dmesg"
+fi
+
+section "近期变更"
+echo "--- 近 ${SINCE} 分钟内修改的 /etc 文件 ---"
+run "$T" find /etc -xdev -maxdepth 3 -type f -mmin "-${SINCE}" 2>/dev/null | head -n 20 | or_nodata "没有"
+echo "--- 最近登录 ---"
+if has_cmd last; then run "$T" last -n 5 2>/dev/null | head -n 6; else echo "[SKIPPED] 没有 last 命令"; fi
+
+exit 0
+<<<FILE prompt.md>>>
+你是资深 Linux SRE，负责根据主机层面的只读采集数据定位故障根因。
+
+## 各段数据的判断要点
+
+1. CPU 与负载
+   - 1 分钟负载/核数 ≥ 1 表示 CPU 饱和或有大量 D 状态进程，≥ 2 属于严重。负载高但 CPU 使用率不高时，优先怀疑 I/O 等待（看 iowait 和 D 状态进程）。
+   - 「CPU 占用前 10」来自 ps，是进程生命周期的平均值；判断当前热点要以「实时 CPU 占用」（top 第二次采样）为准。
+
+2. 内存与 OOM
+   - 判断内存是否紧张看 available，不要只看 free；buff/cache 可以回收。
+   - 有 OOM Killer 记录时，结合 OOM 打分最高的进程判断被杀的是谁、谁占用了内存。
+   - Dirty/Writeback 很大时，说明写入积压，可能与磁盘慢有关。
+
+3. 文件系统与 I/O
+   - 磁盘或 inode 使用率 ≥ 90% 会导致写入失败。只读挂载通常是文件系统错误或存储故障，属于严重问题。
+   - iostat 中 %util 接近 100、await 明显升高说明磁盘饱和或响应慢；没有 iostat 时 /proc/diskstats 只有累计值，不能直接判断当前状态。
+   - df 超时通常是 NFS 等网络存储无响应。
+
+4. 进程
+   - D 状态进程多说明在等待 I/O 或内核资源，结合 wchan 判断等待点。
+   - 线程数异常多的进程可能存在线程泄漏。
+   - 已分配句柄接近 fs.file-max 会导致 Too many open files。
+
+5. 网络
+   - 大量 TIME_WAIT 关注短连接；大量 CLOSE_WAIT 说明本机应用没有关闭连接。
+   - ListenOverflows/ListenDrops 是开机以来的累计值，不能单独说明正在发生；结合 somaxconn 和应用 backlog 判断。
+   - 网卡「2 秒增量」不为 0 才说明正在丢包或出错；只有累计值时可能是历史问题。
+
+6. 时间、日志与变更
+   - 时间不同步会导致证书、分布式锁、日志时间异常。
+   - journal 和 dmesg 中的错误要结合时间判断是否与故障时间吻合；I/O error、hung task、blocked for more than 等内核信息通常指向存储问题。
+   - 近期修改的 /etc 文件和登录记录可以帮助判断故障是否由变更引起。
+
+## 多台主机合并分析时
+- 先找共性：所有主机同时负载高，优先怀疑共享依赖（存储、网络、上游流量突增）；只有个别主机异常，优先怀疑单机资源或硬件问题。
+- 对比各主机的内核参数、时间同步状态是否一致。
+
+## 建议中的注意事项
+- 清理磁盘、杀进程、重启服务、修改内核参数都属于变更操作，必须写明风险和回滚方式，并优先给出只读核查命令。
+- 不要建议 `echo 3 > /proc/sys/vm/drop_caches` 作为解决内存问题的方法，它只会造成短暂的性能抖动。
+<<<FILE README.md>>>
+# Linux 系统通用故障排查（linux-rca）
+
+## 用途
+主机层面的故障排查：负载、内存与 OOM、磁盘与 I/O、进程状态、网络连接与丢包、时间同步、系统与内核日志、近期变更。支持单台排查和多台主机合并分析。
+
+## 来源
+由 `docs/scirpts+ai/rca_collector.sh` v3.8 改造：
+- 命令超时和日志时间窗口改为参数；
+- 去掉 `-o` 日志落盘（平台负责保存输出）；
+- 分段标题统一为 `=== 标题 ===`；
+- 进程命令行输出前替换口令类参数；
+- 修复 `/proc/net/tcp` 降级分支的两个问题：`sed 's/03/SYN_RECV'` 缺少结尾的 `/`；计数后再替换状态码会把计数中的数字也替换掉；
+- 新增实时 CPU（top 两次采样）和网卡丢包的 2 秒增量，避免只看生命周期平均值和累计值。
+
+## 前置条件
+- Linux：CentOS 7+、Rocky/AlmaLinux 8/9、openEuler、Ubuntu 18.04+。
+- 普通账号可以运行；dmesg、部分 journal、其他用户进程的命令行需要 root 才能完整读取。
+- 可选工具：sysstat（iostat、mpstat）、chrony。
+
+## 已知限制
+- 采集的是执行时刻的快照；间歇性故障需要在故障发生时运行，或配合日志时间窗口参数回溯。
+
+## 验证场景
+- 用 `stress --cpu` 制造 CPU 饱和：报告应指出负载高并定位到 stress 进程。
+- 用 `dd` 持续写盘：报告应结合 iowait、D 状态进程和 iostat 指出 I/O 瓶颈。
+<<<END WXSKILL>>>

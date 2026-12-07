@@ -1521,3 +1521,238 @@ body.tai-resizing .terminal-view {
     font-size: 11px;
     color: #7f848e;
 }
+
+/* ---------- 终端内文件传输（远程终端模块.md 第 15 节） ---------- */
+.terminal-drop-mask {
+    position: absolute;
+    inset: 6px;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--primary);
+    border-radius: var(--rounded-sm);
+    background: rgba(15, 23, 42, 0.72);
+    pointer-events: none;   /* 让 dragleave/drop 仍落在终端元素上 */
+}
+
+.terminal-drop-box {
+    max-width: 80%;
+    text-align: center;
+    color: #e2e8f0;
+}
+
+.terminal-drop-title {
+    font-size: 16px;
+    font-weight: 600;
+}
+
+.terminal-drop-path {
+    margin-top: 6px;
+    font-family: 'JetBrains Mono Variable', Consolas, monospace;
+    font-size: 13px;
+    color: #94a3b8;
+    word-break: break-all;
+}
+
+.terminal-transfer {
+    position: absolute;
+    right: 18px;
+    bottom: 10px;
+    z-index: 20;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 360px;
+    max-width: calc(100% - 36px);
+}
+
+.terminal-transfer:empty {
+    display: none;
+}
+
+.terminal-transfer-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: var(--rounded-sm);
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    color: #e2e8f0;
+    font-size: 12px;
+}
+
+.terminal-transfer-icon {
+    flex-shrink: 0;
+    width: 18px;
+    text-align: center;
+    font-size: 14px;
+    color: #6cb6ff;
+}
+
+.terminal-transfer-row.is-ok .terminal-transfer-icon { color: #8cc265; }
+.terminal-transfer-row.is-failed .terminal-transfer-icon { color: #f0605a; }
+
+.terminal-transfer-main {
+    flex: 1;
+    min-width: 0;
+}
+
+.terminal-transfer-title {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.terminal-transfer-bar {
+    height: 3px;
+    margin: 5px 0 4px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: #334155;
+}
+
+.terminal-transfer-fill {
+    width: 0;
+    height: 100%;
+    background: var(--primary);
+    transition: width 0.2s linear;
+}
+
+.terminal-transfer-row.is-ok .terminal-transfer-fill { background: #8cc265; }
+.terminal-transfer-row.is-failed .terminal-transfer-fill { background: #f0605a; }
+
+.terminal-transfer-row.is-indeterminate .terminal-transfer-fill {
+    width: 30%;
+    animation: terminal-transfer-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes terminal-transfer-slide {
+    from { transform: translateX(-100%); }
+    to { transform: translateX(340%); }
+}
+
+.terminal-transfer-meta {
+    color: #94a3b8;
+    word-break: break-all;
+}
+
+.terminal-transfer-action {
+    padding: 2px 8px;
+    border: 1px solid #475569;
+    border-radius: var(--rounded-xs);
+    background: none;
+    color: #e2e8f0;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.terminal-transfer-action:hover,
+.terminal-transfer-close:hover {
+    background: #334155;
+}
+
+.terminal-transfer-close {
+    flex-shrink: 0;
+    width: 22px;
+    height: 22px;
+    border: none;
+    border-radius: var(--rounded-xs);
+    background: none;
+    color: #94a3b8;
+    cursor: pointer;
+}
+
+/* 上传确认框 */
+.terminal-upload-target {
+    margin-bottom: 8px;
+    font-family: 'JetBrains Mono Variable', Consolas, monospace;
+    font-size: 12px;
+    color: var(--text-faint);
+}
+
+.terminal-upload-files {
+    margin: 0 0 4px;
+    padding: 0;
+    list-style: none;
+    font-size: 13px;
+}
+
+.terminal-upload-files li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 2px 0;
+}
+
+.terminal-upload-files li span:first-child {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.terminal-upload-files li span:last-child,
+.terminal-upload-files li.more,
+.terminal-upload-summary,
+.terminal-upload-source,
+.terminal-upload-count,
+.terminal-upload-hint,
+.terminal-upload-host .sub {
+    color: var(--text-faint);
+    font-size: 12px;
+    font-weight: normal;
+}
+
+.terminal-upload-summary {
+    margin-bottom: 12px;
+}
+
+#tuDir {
+    font-family: 'JetBrains Mono Variable', Consolas, monospace;
+}
+
+.terminal-upload-radios {
+    display: flex;
+    gap: 16px;
+    font-size: 13px;
+}
+
+.terminal-upload-check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.terminal-upload-hosts {
+    margin-top: 8px;
+}
+
+.terminal-upload-hostlist {
+    max-height: 180px;
+    margin: 6px 0;
+    overflow-y: auto;
+    border: 1px solid var(--border-default);
+    border-radius: var(--rounded-xs);
+}
+
+.terminal-upload-host {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.terminal-upload-host:hover {
+    background: var(--surface-hover);
+}
+
+.terminal-upload-hostlist > .terminal-upload-hint {
+    padding: 8px;
+}

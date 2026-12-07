@@ -655,6 +655,7 @@ class TaskModel {
                 script_content: taskData.script_content || '', // 临时命令内容
                 is_temporary_command: taskData.is_temporary_command ? 1 : 0, // 是否为临时命令
                 is_file_upload: taskData.is_file_upload ? 1 : 0, // 是否为文件上传
+                is_file_download: taskData.is_file_download ? 1 : 0, // 是否为批量文件下载
                 upload_files: taskData.upload_files ? JSON.stringify(taskData.upload_files) : '', // 上传文件列表
                 target_path: taskData.target_path || '', // 目标路径
                 conflict_strategy: taskData.conflict_strategy || 'backup', // 文件冲突策略

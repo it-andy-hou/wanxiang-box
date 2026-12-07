@@ -6,6 +6,7 @@ const { loadConfig, getConfig, setConfig } = require('../config/config');
 const { HostModel, ScriptModel, TaskModel, TaskResultModel, ScriptCategoryModel, TagTypeModel, ScriptShortcutModel } = require('../database/models');
 const { encryptSecret } = require('../database/credentialVault');
 const { SSHService } = require('./sshService');
+const { FileDownloadService, normalizePatterns, sanitizeSegment } = require('./fileDownloadService');
 const { TaskExecutor } = require('./taskExecutor');
 const { TaskScheduler } = require('./taskScheduler');
 const { ProjectTaskService } = require('./projectTaskService');
@@ -250,6 +251,8 @@ const isDev = process.argv.includes('--dev');
 
 // SSH服务实例
 let sshService;
+// 批量文件下载服务
+let fileDownloadService;
 
 // 任务执行器实例
 let taskExecutor;
@@ -567,6 +570,7 @@ app.whenReady().then(async () => {
     
     // 初始化SSH服务
     sshService = new SSHService();
+    fileDownloadService = new FileDownloadService(sshService);
 
     // 初始化远程终端会话管理器
     const terminalDataDir = path.join(app.getPath('userData'), 'terminal');
@@ -651,6 +655,13 @@ app.whenReady().then(async () => {
     
     // 初始化 AI 脚本分析服务
     aiService = new AIService();
+
+    // 初始化 AI 技能包服务（同步内置技能失败不阻断启动）
+    try {
+      initSkillPack();
+    } catch (e) {
+      console.error('AI 技能包服务初始化失败:', e);
+    }
     
     // 确保默认SSH密钥存在
     await ensureDefaultSSHKey();
@@ -1531,6 +1542,53 @@ ipcMain.handle('script:delete', async (event, id) => {
 });
 
 // =====================================================
+// AI 技能包（docs/requirements/AI技能包模块.md）
+// =====================================================
+let skillPackService = null;
+let skillGenerator = null;
+
+function initSkillPack() {
+  const { NodeSSH } = require('node-ssh');
+  const { getDatabase } = require('../database/simple-db');
+  const { decryptSecret } = require('../database/credentialVault');
+  const { SkillPackService } = require('./skillpack/service');
+  const { SkillGenerator } = require('./skillpack/generator');
+  const { registerSkillIpc } = require('./skillpack/ipc');
+  const genPrompts = require('./skillpack/genPrompts');
+
+  const db = getDatabase();
+  const emit = (channel, payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, payload);
+  };
+  skillPackService = new SkillPackService({
+    db,
+    dataDir: path.join(app.getPath('userData'), 'skill-runs'),
+    builtinDir: path.join(__dirname, 'skillpack', 'builtin'),
+    sshService,
+    NodeSSH,
+    aiService,
+    loadHost: (hostId) => HostModel.findById(hostId),
+    encryptSecret,
+    decryptSecret,
+    emit,
+    getConcurrency: () => Number(db.getSetting('max_concurrent_connections', 10)) || 10
+  });
+  skillGenerator = new SkillGenerator({
+    db,
+    aiService,
+    skillService: skillPackService,
+    emit,
+    getGenSettings: () => aiService.getSkillGenSettings()
+  });
+  registerSkillIpc({ ipcMain, dialog, getWindow: () => mainWindow, service: skillPackService, generator: skillGenerator, genPrompts });
+
+  skillPackService.syncBuiltins()
+    .then(r => { if (r.added.length || r.updated.length) console.log(`[技能包] 内置技能新增 ${r.added.length} 个，更新 ${r.updated.length} 个`); })
+    .catch(e => console.error('[技能包] 同步内置技能失败:', e));
+  try { skillPackService.applyRetention(); } catch (e) { console.warn('[技能包] 清理运行记录失败:', e.message); }
+}
+
+// =====================================================
 // AI 脚本分析 IPC Handlers
 // =====================================================
 ipcMain.handle('ai:getSettings', () => {
@@ -2007,7 +2065,7 @@ const TERMINAL_SETTING_DEFAULTS = {
   cursorStyle: 'block',
   cursorBlink: true,
   copyOnSelect: false,
-  rightClickAction: 'copyPaste', // copyPaste：有选区复制、无选区粘贴；menu：弹出菜单
+  rightClickAction: 'menu', // menu：弹出菜单；copyPaste：有选区复制、无选区粘贴
   confirmMultilinePaste: true,
   confirmCloseTab: true,
   maxSessions: 20,
@@ -2035,12 +2093,21 @@ function normalizeTerminalSettings(input = {}) {
     maxSessions: int(input.maxSessions, 1, 50, d.maxSessions),
     autocompleteEnabled: bool(input.autocompleteEnabled, d.autocompleteEnabled),
     autocompleteMinChars: int(input.autocompleteMinChars, 1, 10, d.autocompleteMinChars),
-    showGutter: bool(input.showGutter, d.showGutter)
+    showGutter: bool(input.showGutter, d.showGutter),
+    // 右键默认改为弹出菜单时的一次性迁移标记（见 docs/requirements/远程终端模块.md 15.6）
+    rightClickMigrated: true
   };
 }
 
 function getTerminalSettings() {
-  return normalizeTerminalSettings(getConfig('terminal.settings', {}) || {});
+  const raw = getConfig('terminal.settings', {}) || {};
+  if (raw.rightClickAction && !raw.rightClickMigrated) {
+    // 老版本保存过设置：一次性改为弹出菜单，之后尊重用户选择
+    const migrated = normalizeTerminalSettings({ ...raw, rightClickAction: 'menu' });
+    Promise.resolve(setConfig('terminal.settings', migrated)).catch(e => console.warn('[终端] 迁移右键设置失败:', e.message));
+    return migrated;
+  }
+  return normalizeTerminalSettings(raw);
 }
 
 const terminalNotReady = { success: false, message: '终端服务尚未初始化' };
@@ -2078,6 +2145,65 @@ ipcMain.on('terminal:prompt-response', (event, payload) => {
 ipcMain.handle('terminal:close', async (event, payload) => {
   if (!terminalManager || !payload) return { success: false };
   return { success: terminalManager.close(event.sender, payload.sessionId) };
+});
+
+// ---------- 终端内文件传输（docs/requirements/远程终端模块.md 第 15 节） ----------
+function terminalSessionOf(event, payload) {
+  return terminalManager && payload ? terminalManager.get(event.sender, payload.sessionId) : null;
+}
+
+ipcMain.handle('terminal:cwd', async (event, payload) => {
+  const s = terminalSessionOf(event, payload);
+  if (!s) return { success: false, message: '会话不存在' };
+  try {
+    return { success: true, ...(await s.getCwd()) };
+  } catch (error) {
+    return { success: false, message: error.message };
+  }
+});
+
+ipcMain.handle('terminal:select-upload-files', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '选择要上传的文件',
+    properties: ['openFile', 'multiSelections']
+  });
+  return result.canceled ? [] : result.filePaths;
+});
+
+ipcMain.handle('terminal:upload', async (event, payload) => {
+  const s = terminalSessionOf(event, payload);
+  if (!s) return { success: false, message: '会话不存在' };
+  try {
+    const { transferId, files, remoteDir, conflictStrategy } = payload;
+    return await s.upload({ transferId, files, remoteDir, conflictStrategy });
+  } catch (error) {
+    console.error('[终端] 上传失败:', error.message);
+    return { success: false, message: error.message };
+  }
+});
+
+ipcMain.handle('terminal:download', async (event, payload) => {
+  const s = terminalSessionOf(event, payload);
+  if (!s) return { success: false, message: '会话不存在' };
+  try {
+    return await s.download({ transferId: payload.transferId, remotePath: payload.remotePath, localDir: app.getPath('downloads') });
+  } catch (error) {
+    console.error('[终端] 下载失败:', error.message);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('terminal:transfer-cancel', async (event, payload) => {
+  const s = terminalSessionOf(event, payload);
+  return { success: !!(s && s.cancelTransfer(payload.transferId)) };
+});
+
+ipcMain.handle('terminal:reveal-file', async (event, filePath) => {
+  if (typeof filePath !== 'string' || !path.isAbsolute(filePath) || !fs.existsSync(filePath)) {
+    return { success: false, message: '文件不存在' };
+  }
+  shell.showItemInFolder(filePath);
+  return { success: true };
 });
 
 ipcMain.handle('terminal:list', async (event) => {
@@ -3065,3 +3191,246 @@ ipcMain.handle('execute-file-upload', async (event, uploadOptions) => {
   }
 });
 
+
+// ========== 批量文件下载（回收）IPC 处理 ==========
+
+// 运行中的下载任务：taskId -> { cancelled, connections:Set }
+const activeDownloads = new Map();
+
+function sendDownloadEvent(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('file-download-progress', payload);
+  }
+}
+
+// 解析并校验下载参数（渲染进程输入属于信任边界，统一在主进程校验）
+function parseDownloadOptions(opts = {}) {
+  const patterns = normalizePatterns(opts.patterns);
+  const maxFileSize = Math.max(0, Number(opts.maxFileSize) || 0);
+  const concurrency = Math.min(20, Math.max(1, parseInt(opts.concurrency, 10) || 1));
+  const stallTimeout = Math.max(10000, parseInt(opts.timeout, 10) || 120000);
+  const layout = opts.layout === 'full' ? 'full' : 'flat';
+  return { patterns, maxFileSize, concurrency, stallTimeout, layout, useSudo: !!opts.useSudo, compress: !!opts.compress };
+}
+
+// 按 IP 生成主机目录名；IP 重复时追加端口或主机 ID
+function buildHostDirNames(hosts) {
+  const used = new Set();
+  const names = new Map();
+  for (const h of hosts) {
+    let name = sanitizeSegment(h.ip);
+    if (used.has(name)) name = sanitizeSegment(`${h.ip}_${h.port || 22}`);
+    if (used.has(name)) name = sanitizeSegment(`${h.ip}_${h.id}`);
+    used.add(name);
+    names.set(h.id, name);
+  }
+  return names;
+}
+
+async function runWithPool(items, concurrency, worker, shouldStop) {
+  let next = 0;
+  const runners = Array.from({ length: Math.min(concurrency, items.length) }, async () => {
+    while (next < items.length) {
+      if (shouldStop && shouldStop()) break;
+      const i = next++;
+      await worker(items[i], i);
+    }
+  });
+  await Promise.all(runners);
+}
+
+// 默认保存目录：系统下载目录
+ipcMain.handle('file-download:default-dir', async () => app.getPath('downloads'));
+
+// 打开下载结果目录
+ipcMain.handle('file-download:open-dir', async (event, dirPath) => {
+  if (typeof dirPath !== 'string' || !path.isAbsolute(dirPath) || !fs.existsSync(dirPath)) {
+    return { success: false, message: '目录不存在' };
+  }
+  const err = await shell.openPath(dirPath);
+  return err ? { success: false, message: err } : { success: true };
+});
+
+// 预检：每台主机匹配到的文件数、总大小、超限数
+ipcMain.handle('file-download:preview', async (event, opts) => {
+  const { patterns, maxFileSize, concurrency, useSudo } = parseDownloadOptions(opts);
+  const hostIds = Array.isArray(opts.hostIds) ? opts.hostIds : [];
+  if (hostIds.length === 0) throw new Error('未选择目标主机');
+  const hosts = await Promise.all(hostIds.map(id => HostModel.findById(id)));
+  const results = [];
+  await runWithPool(hosts, Math.max(concurrency, 5), async (host, i) => {
+    if (!host) { results[i] = { hostId: hostIds[i], ip: '-', success: false, error: '主机不存在' }; return; }
+    const r = await fileDownloadService.previewHost(host, { patterns, useSudo, maxFileSize });
+    results[i] = { hostId: host.id, ip: host.ip, ...r };
+  });
+  return results;
+});
+
+// 停止下载任务：断开所有连接，正在进行的传输会立即失败退出
+ipcMain.handle('file-download:stop', async (event, taskId) => {
+  const state = activeDownloads.get(String(taskId));
+  if (!state) return { success: false, message: '任务未在运行' };
+  state.cancelled = true;
+  for (const conn of state.connections) { try { conn.dispose(); } catch (_) {} }
+  state.connections.clear();
+  return { success: true };
+});
+
+// 执行批量下载任务
+ipcMain.handle('execute-file-download', async (event, rawOptions = {}) => {
+  const taskId = rawOptions.taskId;
+  const key = String(taskId);
+  if (activeDownloads.has(key)) throw new Error('该任务正在运行');
+  const state = { cancelled: false, connections: new Set() };
+  activeDownloads.set(key, state);
+
+  try {
+    const options = parseDownloadOptions(rawOptions);
+    const hostIds = Array.isArray(rawOptions.hostIds) ? rawOptions.hostIds : [];
+    if (hostIds.length === 0) throw new Error('未选择目标主机');
+    const saveDir = rawOptions.saveDir;
+    if (typeof saveDir !== 'string' || !path.isAbsolute(saveDir)) throw new Error('请选择本地保存目录');
+
+    const task = await TaskModel.findById(taskId);
+    if (!task) throw new Error('任务不存在');
+
+    // 每次任务一个独立目录，避免和历史结果混在一起
+    let taskDir = path.join(saveDir, sanitizeSegment(task.task_name || `文件下载_${taskId}`));
+    for (let n = 2; fs.existsSync(taskDir); n++) taskDir = path.join(saveDir, `${sanitizeSegment(task.task_name)}_${n}`);
+    fs.mkdirSync(taskDir, { recursive: true });
+
+    const startTime = new Date().toISOString();
+    await TaskModel.update(taskId, {
+      status: 'running',
+      start_time: startTime,
+      parameters: { ...(task.parameters || {}), ...options, saveDir, taskDir }
+    });
+
+    const hosts = (await Promise.all(hostIds.map(id => HostModel.findById(id)))).filter(Boolean);
+    const missingHostCount = hostIds.length - hosts.length;
+    const dirNames = buildHostDirNames(hosts);
+    const hostFraction = new Map();
+    const hostResults = [];
+    let processed = 0, successCount = 0, failedCount = missingHostCount, emptyCount = 0;
+    const failedHostIds = [];
+
+    const sendSummary = () => {
+      let inflight = 0;
+      hostFraction.forEach(f => { inflight += f; });
+      const progress = Math.min(99, Math.round(((processed + inflight) / Math.max(1, hostIds.length)) * 100));
+      sendDownloadEvent({ taskId, type: 'summary', progress, successCount, failedCount, emptyCount });
+    };
+
+    sendDownloadEvent({ taskId, type: 'log', logType: 'info',
+      message: `开始从 ${hosts.length} 台主机下载，保存到 ${taskDir}` });
+    if (missingHostCount > 0) {
+      sendDownloadEvent({ taskId, type: 'log', logType: 'error', message: `${missingHostCount} 台主机在主机管理中已不存在，已跳过` });
+    }
+
+    await runWithPool(hosts, options.concurrency, async (host) => {
+      const hostDir = path.join(taskDir, dirNames.get(host.id));
+      const log = (message, logType = 'info') => sendDownloadEvent({ taskId, type: 'log', hostIp: host.ip, logType, message: `[${host.ip}] ${message}` });
+      sendDownloadEvent({ taskId, type: 'host', hostId: host.id, hostIp: host.ip, status: 'running' });
+      log('连接中...');
+      let lastNotify = 0;
+      let conn = null;
+      const hostStart = Date.now();
+
+      const r = await fileDownloadService.downloadFromHost(host, {
+        ...options,
+        hostDir,
+        isCancelled: () => state.cancelled,
+        onConnection: (c) => { conn = c; state.connections.add(c); },
+        onLog: log,
+        onProgress: (p) => {
+          const now = Date.now();
+          const finished = p.totalBytes > 0 && p.doneBytes >= p.totalBytes;
+          if (!finished && now - lastNotify < 500) return;   // 节流，避免 IPC 刷屏
+          lastNotify = now;
+          hostFraction.set(host.id, p.totalBytes > 0 ? Math.min(1, p.doneBytes / p.totalBytes) : 0);
+          sendDownloadEvent({ taskId, type: 'file-progress', hostId: host.id, hostIp: host.ip, ...p });
+          sendSummary();
+        }
+      });
+      if (conn) state.connections.delete(conn);
+
+      hostFraction.delete(host.id);
+      processed++;
+      if (r.status === 'success') successCount++;
+      else if (r.status === 'empty') emptyCount++;
+      else { failedCount++; if (r.status === 'failed') failedHostIds.push(host.id); }
+
+      const s = r.stats;
+      const statText = `下载 ${s.downloaded}，跳过 ${s.skipped}，失败 ${s.failed}`;
+      if (r.status === 'success') log(`完成：${statText}`, 'success');
+      else if (r.status === 'empty') log(`未下载任何文件${s.skipped ? `（${s.skipped} 个超限跳过）` : '（未匹配到文件）'}`, 'warning');
+      else if (r.status === 'cancelled') log('已取消', 'warning');
+      else log(`失败：${r.error || statText}`, 'error');
+
+      sendDownloadEvent({ taskId, type: 'host', hostId: host.id, hostIp: host.ip, status: r.status, error: r.error, stats: s, hostDir });
+      sendSummary();
+
+      hostResults.push({ hostId: host.id, ip: host.ip, hostDir, status: r.status, error: r.error,
+        missing: r.missing, warnings: r.warnings, stats: s, files: r.files });
+
+      const stdout = [`保存目录: ${hostDir}`, statText,
+        ...r.files.map(f => `[${f.status}] ${f.remotePath}${f.localPath ? ' -> ' + f.localPath : ''}${f.reason ? ' (' + f.reason + ')' : ''}`),
+        ...(r.missing.length ? [`未匹配: ${r.missing.join(', ')}`] : [])
+      ].join('\n');
+      await TaskResultModel.create({
+        task_execution_id: taskId, host_id: host.id,
+        status: r.status === 'empty' ? 'success' : r.status,
+        stdout, stderr: r.error || '', exit_code: r.status === 'success' || r.status === 'empty' ? 0 : -1,
+        error_message: r.error || '',
+        start_time: new Date(hostStart).toISOString(), end_time: new Date().toISOString(),
+        duration: Date.now() - hostStart
+      });
+    }, () => state.cancelled);
+
+    // 取消时尚未开始的主机记为取消
+    const cancelled = state.cancelled;
+    if (cancelled) {
+      const doneIds = new Set(hostResults.map(h => h.hostId));
+      hosts.filter(h => !doneIds.has(h.id)).forEach(h => {
+        failedCount++;
+        sendDownloadEvent({ taskId, type: 'host', hostId: h.id, hostIp: h.ip, status: 'cancelled' });
+      });
+    }
+
+    const endTime = new Date().toISOString();
+    const status = cancelled ? 'cancelled' : (successCount + emptyCount === 0 ? 'failed' : 'completed');
+
+    // 清单：记录每个文件的来源和结果，方便事后追溯
+    try {
+      fs.writeFileSync(path.join(taskDir, '_manifest.json'), JSON.stringify({
+        taskId, taskName: task.task_name, startTime, endTime, status,
+        options: { ...options, saveDir }, hosts: hostResults
+      }, null, 2), 'utf-8');
+    } catch (e) {
+      console.error('写入下载清单失败:', e);
+    }
+
+    await TaskModel.update(taskId, {
+      status, end_time: endTime,
+      success_hosts: successCount + emptyCount,
+      failed_hosts: failedCount
+    });
+
+    const totalFiles = hostResults.reduce((n, h) => n + h.stats.downloaded, 0);
+    const totalBytes = hostResults.reduce((n, h) => n + h.stats.bytes, 0);
+    sendDownloadEvent({ taskId, type: 'summary', progress: 100, successCount, failedCount, emptyCount });
+    sendDownloadEvent({ taskId, type: 'completed', status, taskDir, successCount, failedCount, emptyCount,
+      failedHostIds, totalFiles, totalBytes });
+
+    return { success: status === 'completed' && failedCount === 0, status, taskDir, successCount, failedCount, emptyCount, failedHostIds };
+  } catch (error) {
+    console.error('文件下载任务失败:', error);
+    try {
+      await TaskModel.update(taskId, { status: state.cancelled ? 'cancelled' : 'failed', end_time: new Date().toISOString() });
+    } catch (_) {}
+    sendDownloadEvent({ taskId, type: 'completed', status: 'failed', error: error.message, failedHostIds: [] });
+    throw error;
+  } finally {
+    activeDownloads.delete(key);
+  }
+});

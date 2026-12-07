@@ -182,10 +182,13 @@
                     if (taskType === 'file' && !task.is_file_upload) {
                         return false;
                     }
+                    if (taskType === 'download' && !task.is_file_download) {
+                        return false;
+                    }
                     if (taskType === 'command' && !task.is_temporary_command) {
                         return false;
                     }
-                    if (taskType === 'script' && (task.is_file_upload || task.is_temporary_command)) {
+                    if (taskType === 'script' && (task.is_file_upload || task.is_file_download || task.is_temporary_command)) {
                         return false;
                     }
                 } else {
@@ -260,6 +263,8 @@
             taskTypeInfo = '<span class="task-type-badge project">工程</span>';
         } else if (task.is_file_upload) {
             taskTypeInfo = '<span class="task-type-badge file">文件上传</span>';
+        } else if (task.is_file_download) {
+            taskTypeInfo = '<span class="task-type-badge file">文件下载</span>';
         } else if (task.is_temporary_command) {
             taskTypeInfo = '<span class="task-type-badge command">临时命令</span>';
         } else {

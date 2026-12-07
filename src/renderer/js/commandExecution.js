@@ -2135,11 +2135,24 @@
             if (!this._initialized) {
                 this._initialized = true;
                 console.log('CommandExecution 初始化');
-                init();
+                this._initPromise = init();
             } else {
                 console.log('CommandExecution 重新加载数据');
                 loadTaskHistory();
             }
+        },
+        /** 外部预填命令与目标主机并打开配置界面（远程终端「批量执行」），需先导航到本页 */
+        prefill: async function({ command = '', hostIds = [] } = {}) {
+            if (!this._initialized) this.init();
+            await this._initPromise;
+            showTaskConfig();
+            const commandInput = document.getElementById('commandContent');
+            if (commandInput) commandInput.value = command;
+            const allHosts = await hostService.loadHosts();
+            const validIds = new Set(allHosts.map(h => h.id));
+            selectedHosts = hostIds.filter(id => validIds.has(id));
+            await updateSelectedHostsList();
+            if (commandInput) commandInput.focus();
         },
         _initialized: false
     };

@@ -40,6 +40,45 @@
         return host.hostname || host.ip;
     }
 
+    const posix = window.require('path').posix;
+    const CWD_SOURCE_TEXT = { osc7: '已识别', proc: '已识别', prompt: '按提示符推测', home: '默认家目录' };
+    const SELECTION_PATH_MAX = 1024;
+
+    function randomId() {
+        return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    /** 选中的文件名/路径：去掉首尾空白、引号以及 ls -F 的类型后缀；多行或过长返回 null */
+    function normalizeSelectedPath(text) {
+        if (!text) return null;
+        let t = text.trim();
+        if (!t || /[\r\n]/.test(t) || t.length > SELECTION_PATH_MAX) return null;
+        if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) t = t.slice(1, -1);
+        t = t.replace(/[*@|=]$/, '');
+        if (t.length > 1) t = t.replace(/\/+$/, '');
+        return t || null;
+    }
+
+    /** 相对路径按当前目录补全，~ 展开为家目录 */
+    function resolveRemotePath(p, cwd, home) {
+        if (p === '~' || p.startsWith('~/')) {
+            if (!home) return null;
+            p = home + p.slice(1);
+        }
+        if (!p.startsWith('/')) {
+            if (!cwd) return null;
+            p = posix.join(cwd, p);
+        }
+        return posix.normalize(p);
+    }
+
+    // 保存为脚本时去掉的行首提示符：[root@x ~]#  root@x:~$  以及文档常见的 "$ "
+    const LINE_PROMPT_RE = /^\s*(?:\[[^\]\n]*@[^\]\n]*\]\s*[$#]|[\w.-]+@[\w.-]+:[^\s]*\s*[$#]|\$)\s+/;
+
+    function stripPrompts(text) {
+        return text.split(/\r\n|\r|\n/).map(l => l.replace(LINE_PROMPT_RE, '').replace(/\s+$/, '')).join('\n').trim();
+    }
+
     /**
      * 通用对话框，复用全局 .modal 样式。返回 Promise<按钮 value>，Esc/遮罩点击返回 null。
      * body 为 DOM 元素；buttons: [{ text, cls, value, primary }]
@@ -140,6 +179,11 @@
             // 全局只注册一次，按 sessionId 分发（避免每个标签各注册导致监听器泄漏）
             ipcRenderer.removeAllListeners('terminal:data');
             ipcRenderer.removeAllListeners('terminal:status');
+            ipcRenderer.removeAllListeners('terminal:transfer');
+            ipcRenderer.on('terminal:transfer', (e, payload) => {
+                const view = this.sessions.get(payload.sessionId);
+                if (view) view.handleTransfer(payload);
+            });
             ipcRenderer.on('terminal:data', (e, { sessionId, chunk }) => this._dispatch(sessionId, 'data', chunk));
             ipcRenderer.on('terminal:status', (e, payload) => this._dispatch(payload.sessionId, 'status', payload));
 
@@ -151,7 +195,7 @@
             if (!this.settings) {
                 this.settings = {
                     fontSize: 14, scrollback: 10000, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false,
-                    rightClickAction: 'copyPaste', confirmMultilinePaste: true, confirmCloseTab: true, maxSessions: 20,
+                    rightClickAction: 'menu', confirmMultilinePaste: true, confirmCloseTab: true, maxSessions: 20,
                     autocompleteEnabled: true, autocompleteMinChars: 2, showGutter: true
                 };
             }
@@ -293,7 +337,7 @@
             await this.open(host);
         }
 
-        async open(host) {
+        async open(host, { initialDir } = {}) {
             if (!window.TerminalView || !window.TerminalView.isAvailable()) {
                 Utils.notify.error('终端组件未安装，请在项目目录执行 npm install 后重启应用');
                 return null;
@@ -305,6 +349,7 @@
             }
             this._remember(host.id);
             const view = new window.TerminalView({ host, settings: this.settings, page: this, highlight: this.highlight });
+            if (initialDir) view.initialDir = initialDir;
             this.views.push(view);
             this.bodyEl.appendChild(view.el);
             this.togglePicker(false);
@@ -344,7 +389,13 @@
         }
 
         async closeTab(view) {
-            if (view.state === 'ready' && this.settings.confirmCloseTab) {
+            if (view.hasActiveTransfers && view.hasActiveTransfers()) {
+                const ok = await Utils.confirm('该标签有正在进行的文件传输，关闭后传输会中断，确定关闭？', '关闭终端');
+                if (!ok) {
+                    view.focus();
+                    return;
+                }
+            } else if (view.state === 'ready' && this.settings.confirmCloseTab) {
                 const ok = await Utils.confirm(`确定关闭 ${esc(view.label)} 的终端会话？`, '关闭终端');
                 if (!ok) {
                     view.focus();
@@ -767,6 +818,9 @@
             this._closeMenu();
             const menu = document.createElement('div');
             menu.className = 'terminal-menu';
+            // 去掉隐藏项，并合并首尾/连续的分隔线
+            items = items.filter(it => it === '-' || !it.hidden)
+                .filter((it, i, arr) => it !== '-' || (i > 0 && i < arr.length - 1 && arr[i - 1] !== '-'));
             for (const it of items) {
                 if (it === '-') {
                     const sep = document.createElement('div');
@@ -777,6 +831,7 @@
                 const el = document.createElement('div');
                 el.className = `terminal-menu-item${it.disabled ? ' disabled' : ''}`;
                 el.textContent = it.text;
+                if (it.title) el.title = it.title;
                 if (!it.disabled) {
                     el.addEventListener('click', () => {
                         this._closeMenu();
@@ -809,23 +864,371 @@
 
         showContextMenu(view, x, y) {
             const term = view.term;
+            const ready = view.state === 'ready';
+            const sel = term.hasSelection() ? term.getSelection() : '';
+            const hasSel = !!sel.trim();
+            const selPath = hasSel ? normalizeSelectedPath(sel) : null;
+            const shortName = selPath ? (posix.basename(selPath) || selPath) : '';
+            const label = shortName.length > 24 ? `${shortName.slice(0, 24)}…` : shortName;
             this._popupMenu(x, y, [
                 { text: '复制', disabled: !term.hasSelection(), action: () => { view.copySelection(); view.focus(); } },
-                { text: '粘贴', disabled: view.state !== 'ready', action: () => view.pasteText(window.TerminalView.readClipboard()) },
+                { text: '粘贴', disabled: !ready, action: () => view.pasteText(window.TerminalView.readClipboard()) },
                 { text: '全选', action: () => { term.selectAll(); view.focus(); } },
                 '-',
-                { text: '搜索', action: () => view.openSearch() },
-                { text: '清屏', action: () => { view.clearScreen(); view.focus(); } },
+                { text: '上传文件到当前目录…', disabled: !ready, action: () => this.uploadFiles(view) },
+                { text: `下载「${label}」`, hidden: !selPath, disabled: !ready, title: selPath || '', action: () => this.downloadSelection(view, selPath) },
                 '-',
-                { text: 'AI 分析选中内容', disabled: !term.hasSelection() || !this.aiPanel, action: () => view.askAiSelection() },
-                { text: 'AI 分析最近输出', disabled: !this.aiPanel, action: () => this.askAi(view, { source: 'recent' }) }
+                { text: '复制当前路径', disabled: !ready, action: () => this.copyCwd(view) },
+                { text: '在此目录打开新标签', disabled: !ready, action: () => this.openTabHere(view) },
+                '-',
+                { text: '保存为脚本…', hidden: !hasSel, action: () => this.saveAsScript(view, sel) },
+                { text: '批量执行…', hidden: !hasSel, action: () => this.batchExecute(view, sel) },
+                '-',
+                { text: 'AI 分析选中内容', hidden: !hasSel, disabled: !this.aiPanel, action: () => view.askAiSelection() },
+                { text: 'AI 分析最近输出', disabled: !this.aiPanel, action: () => this.askAi(view, { source: 'recent' }) },
+                '-',
+                { text: '搜索', action: () => view.openSearch() },
+                { text: '清屏', action: () => { view.clearScreen(); view.focus(); } }
             ]);
+        }
+
+        // ---------------- 当前目录 ----------------
+
+        /**
+         * 识别终端当前目录：OSC 7 / /proc（主进程）→ 提示符推测 → 家目录。
+         * 返回 { path, source: 'osc7'|'proc'|'prompt'|'home', home }
+         */
+        async resolveCwd(view) {
+            let res = null;
+            try {
+                res = await ipcRenderer.invoke('terminal:cwd', { sessionId: view.sessionId });
+            } catch (e) { /* 走兜底 */ }
+            const home = res && res.success ? res.home : null;
+            if (res && res.success && res.cwd) return { path: res.cwd, source: res.source, home };
+            const guessed = view.guessPromptCwd();
+            if (guessed) {
+                const p = resolveRemotePath(guessed, null, home);
+                if (p) return { path: p, source: 'prompt', home };
+            }
+            if (home) return { path: home, source: 'home', home };
+            throw new Error((res && res.message) || '无法识别当前目录');
+        }
+
+        async copyCwd(view) {
+            try {
+                const r = await this.resolveCwd(view);
+                window.TerminalView.copyText(r.path);
+                Utils.notify.success(r.source === 'osc7' || r.source === 'proc'
+                    ? `已复制：${r.path}` : `已复制（${CWD_SOURCE_TEXT[r.source]}）：${r.path}`);
+            } catch (e) {
+                Utils.notify.error(e.message);
+            }
+            view.focus();
+        }
+
+        async openTabHere(view) {
+            let r;
+            try {
+                r = await this.resolveCwd(view);
+            } catch (e) {
+                Utils.notify.error(e.message);
+                return;
+            }
+            if (r.source === 'home') Utils.notify.warning(`未能识别当前目录，已在家目录打开：${r.path}`);
+            else if (r.source === 'prompt') Utils.notify.info(`按提示符推测目录：${r.path}`);
+            await this.open(view.host, { initialDir: r.path });
+        }
+
+        // ---------------- 上传 ----------------
+
+        /** 拖拽或右键上传；files 为空时弹出文件选择框 */
+        async uploadFiles(view, files) {
+            if (view.state !== 'ready') return;
+            if (!files || !files.length) {
+                files = await ipcRenderer.invoke('terminal:select-upload-files');
+                if (!files || !files.length) { view.focus(); return; }
+            }
+            const fsMod = window.require('fs');
+            const pathMod = window.require('path');
+            const infos = [];
+            for (const f of files) {
+                let st;
+                try { st = fsMod.statSync(f); } catch (e) { Utils.notify.error(`无法读取：${pathMod.basename(f)}`); return; }
+                if (st.isDirectory()) {
+                    Utils.notify.warning(`暂不支持上传文件夹（${pathMod.basename(f)}），请使用「文件上传」页面`);
+                    return;
+                }
+                infos.push({ path: f, name: pathMod.basename(f), size: st.size });
+            }
+
+            let cwd;
+            try {
+                cwd = await this.resolveCwd(view);
+            } catch (e) {
+                cwd = { path: '', source: null, home: null };
+            }
+            const opts = await this._confirmUpload(view, infos, cwd);
+            view.focus();
+            if (!opts) return;
+            this._runUpload(view, infos, opts);
+        }
+
+        _confirmUpload(view, infos, cwd) {
+            const total = infos.reduce((n, f) => n + f.size, 0);
+            const fmt = window.TerminalView.formatBytes;
+            const others = this._hosts().filter(h => h.id !== view.host.id);
+            const body = document.createElement('div');
+            body.className = 'terminal-upload';
+            const names = infos.slice(0, 5).map(f => `<li><span>${esc(f.name)}</span><span>${esc(fmt(f.size))}</span></li>`).join('')
+                + (infos.length > 5 ? `<li class="more">… 共 ${infos.length} 个文件</li>` : '');
+            body.innerHTML = `
+                <div class="terminal-upload-target">${esc(view.label)}</div>
+                <ul class="terminal-upload-files">${names}</ul>
+                <div class="terminal-upload-summary">${infos.length} 个文件，共 ${esc(fmt(total))}</div>
+                <div class="form-group">
+                    <label class="form-label" for="tuDir">目标目录 <span class="terminal-upload-source">${esc(CWD_SOURCE_TEXT[cwd.source] || '')}</span></label>
+                    <input class="form-control" id="tuDir" type="text" spellcheck="false" autocomplete="off">
+                </div>
+                <div class="form-group">
+                    <label class="form-label">同名文件</label>
+                    <div class="terminal-upload-radios">
+                        <label><input type="radio" name="tuConflict" value="backup" checked> 备份后覆盖</label>
+                        <label><input type="radio" name="tuConflict" value="overwrite"> 覆盖</label>
+                        <label><input type="radio" name="tuConflict" value="skip"> 跳过</label>
+                    </div>
+                </div>
+                <div class="form-group terminal-upload-others">
+                    <label class="terminal-upload-check"><input type="checkbox" id="tuOthers" ${others.length ? '' : 'disabled'}> 同时上传到其他主机的相同路径 <span class="terminal-upload-count"></span></label>
+                    <div class="terminal-upload-hosts" style="display:none">
+                        <input class="form-control" id="tuHostSearch" type="text" placeholder="搜索主机名 / IP" spellcheck="false">
+                        <div class="terminal-upload-hostlist"></div>
+                        <div class="terminal-upload-hint">其他主机使用已保存的凭据连接，会生成一条文件上传任务记录</div>
+                    </div>
+                </div>`;
+            const dirInput = body.querySelector('#tuDir');
+            dirInput.value = cwd.path;
+            const othersCb = body.querySelector('#tuOthers');
+            const hostsBox = body.querySelector('.terminal-upload-hosts');
+            const listEl = body.querySelector('.terminal-upload-hostlist');
+            const searchEl = body.querySelector('#tuHostSearch');
+            const countEl = body.querySelector('.terminal-upload-count');
+            const picked = new Set();
+            const renderHosts = () => {
+                const kw = searchEl.value.trim().toLowerCase();
+                const shown = others.filter(h => !kw || [h.hostname, h.ip, h.username, h.environment].filter(Boolean).join(' ').toLowerCase().includes(kw)).slice(0, 200);
+                listEl.innerHTML = shown.length ? shown.map(h => `
+                    <label class="terminal-upload-host"><input type="checkbox" value="${esc(h.id)}" ${picked.has(h.id) ? 'checked' : ''}>
+                    <span>${esc(hostTitle(h))}</span><span class="sub">${esc(h.ip)}</span></label>`).join('')
+                    : '<div class="terminal-upload-hint">无匹配主机</div>';
+            };
+            const renderCount = () => { countEl.textContent = othersCb.checked ? `已选 ${picked.size} 台` : ''; };
+            listEl.addEventListener('change', (e) => {
+                const cb = e.target;
+                if (!cb || cb.type !== 'checkbox') return;
+                const host = others.find(h => String(h.id) === cb.value);
+                if (!host) return;
+                cb.checked ? picked.add(host.id) : picked.delete(host.id);
+                renderCount();
+            });
+            searchEl.addEventListener('input', renderHosts);
+            othersCb.addEventListener('change', () => {
+                hostsBox.style.display = othersCb.checked ? '' : 'none';
+                if (othersCb.checked) { renderHosts(); searchEl.focus(); }
+                renderCount();
+            });
+
+            const collect = () => {
+                const dir = dirInput.value.trim().replace(/\/+$/, '') || '/';
+                if (!dir.startsWith('/')) {
+                    Utils.notify.error('目标目录必须是以 / 开头的绝对路径');
+                    dirInput.focus();
+                    return KEEP_OPEN;
+                }
+                if (othersCb.checked && picked.size === 0) {
+                    Utils.notify.error('请选择要同时上传的主机，或取消勾选');
+                    return KEEP_OPEN;
+                }
+                return {
+                    remoteDir: posix.normalize(dir),
+                    conflictStrategy: body.querySelector('input[name="tuConflict"]:checked').value,
+                    otherHostIds: othersCb.checked ? Array.from(picked) : []
+                };
+            };
+            const { done } = openDialog({
+                title: '上传文件',
+                body,
+                width: '560px',
+                buttons: [
+                    { text: '取消', cls: 'btn-secondary', value: null },
+                    { text: '上传', cls: 'btn-primary', value: collect, primary: true }
+                ],
+                onOpen: ({ modal, primaryBtn }) => {
+                    dirInput.addEventListener('keydown', (e) => {
+                        if (e.key === 'Enter') { e.preventDefault(); primaryBtn.click(); }
+                    });
+                    if (!cwd.path) dirInput.focus(); else primaryBtn.focus();
+                }
+            });
+            return done;
+        }
+
+        async _runUpload(view, infos, { remoteDir, conflictStrategy, otherHostIds }) {
+            const files = infos.map(f => f.path);
+            const transferId = randomId();
+            const title = infos.length === 1 ? `${infos[0].name} → ${remoteDir}` : `${infos.length} 个文件 → ${remoteDir}`;
+            const sessionId = view.sessionId;
+            view.startTransferRow(transferId, {
+                direction: 'upload',
+                title,
+                onCancel: () => ipcRenderer.invoke('terminal:transfer-cancel', { sessionId, transferId })
+            });
+            const batch = otherHostIds.length ? this._runBatchUpload(view, files, remoteDir, conflictStrategy, otherHostIds) : null;
+
+            const res = await ipcRenderer.invoke('terminal:upload', { sessionId, transferId, files, remoteDir, conflictStrategy });
+            if (view.disposed) return;
+            const results = (res && res.results) || [];
+            const count = (st) => results.filter(r => r.status === st).length;
+            if (!res || (!res.results && res.success === false)) {
+                view.endTransferRow(transferId, { ok: false, text: `上传失败：${(res && res.message) || '未知错误'}` });
+            } else if (res.cancelled) {
+                view.endTransferRow(transferId, { ok: false, text: `已取消（完成 ${count('success')} 个）`, keepMs: 4000 });
+            } else {
+                const failed = results.filter(r => r.status === 'failed');
+                const parts = [`成功 ${count('success')} 个`];
+                if (count('skipped')) parts.push(`跳过 ${count('skipped')} 个`);
+                if (failed.length) parts.push(`失败 ${failed.length} 个：${failed[0].name} ${failed[0].error}`);
+                const backups = results.filter(r => r.backupPath).length;
+                if (backups) parts.push(`已备份原文件 ${backups} 个`);
+                view.endTransferRow(transferId, { ok: failed.length === 0, text: parts.join('，') });
+            }
+            if (batch) await batch;
+        }
+
+        /** 其他主机：复用文件上传页的批量上传（使用已保存凭据，生成任务记录） */
+        async _runBatchUpload(view, files, remoteDir, conflictStrategy, hostIds) {
+            const id = randomId();
+            let taskId = null;
+            view.startTransferRow(id, {
+                direction: 'batch',
+                title: `同步上传到其他 ${hostIds.length} 台主机 → ${remoteDir}`,
+                onCancel: () => { if (taskId) ipcRenderer.invoke('task:stop', taskId); }
+            });
+            try {
+                const pathMod = window.require('path');
+                const names = files.map(f => pathMod.basename(f)).join(', ');
+                const now = new Date();
+                const pad = (n) => String(n).padStart(2, '0');
+                const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+                const task = await ipcRenderer.invoke('task:create', {
+                    task_name: `文件上传_${names.substring(0, 20)}_${stamp}`,
+                    script_id: null,
+                    is_temporary_command: 0,
+                    is_file_upload: 1,
+                    upload_files: files,
+                    target_path: remoteDir,
+                    conflict_strategy: conflictStrategy,
+                    path_create_strategy: 'error',
+                    host_ids: hostIds,
+                    parameters: { concurrency: Math.min(5, hostIds.length), timeout: 120000 }
+                });
+                taskId = task && task.id;
+                if (!taskId) throw new Error('创建上传任务失败');
+                const res = await ipcRenderer.invoke('execute-file-upload', {
+                    taskId, files, targetPath: remoteDir, hostIds, conflictStrategy,
+                    pathCreateStrategy: 'error', concurrency: Math.min(5, hostIds.length), timeout: 120000
+                });
+                if (view.disposed) return;
+                const text = res.cancelled ? `已取消（成功 ${res.successCount} 台）`
+                    : `成功 ${res.successCount} 台，失败 ${res.failedCount} 台，详情见任务历史`;
+                view.endTransferRow(id, { ok: !!res.success, text });
+            } catch (e) {
+                if (!view.disposed) view.endTransferRow(id, { ok: false, text: `同步上传失败：${e.message}` });
+            }
+        }
+
+        // ---------------- 下载 ----------------
+
+        async downloadSelection(view, selPath) {
+            if (view.state !== 'ready' || !selPath) return;
+            let remotePath = null;
+            try {
+                if (selPath.startsWith('/')) {
+                    remotePath = posix.normalize(selPath);
+                } else {
+                    const cwd = await this.resolveCwd(view);
+                    remotePath = resolveRemotePath(selPath, cwd.path, cwd.home);
+                }
+            } catch (e) {
+                Utils.notify.error(e.message);
+                return;
+            }
+            if (!remotePath) {
+                Utils.notify.error('无法确定文件的完整路径');
+                return;
+            }
+            const transferId = randomId();
+            const sessionId = view.sessionId;
+            view.startTransferRow(transferId, {
+                direction: 'download',
+                title: remotePath,
+                onCancel: () => ipcRenderer.invoke('terminal:transfer-cancel', { sessionId, transferId })
+            });
+            view.focus();
+            const res = await ipcRenderer.invoke('terminal:download', { sessionId, transferId, remotePath });
+            if (view.disposed) return;
+            if (res && res.success) {
+                view.endTransferRow(transferId, {
+                    ok: true,
+                    text: `已保存到 ${res.localPath}`,
+                    action: { label: '打开所在目录', run: () => ipcRenderer.invoke('terminal:reveal-file', res.localPath) }
+                });
+            } else if (res && res.cancelled) {
+                view.endTransferRow(transferId, { ok: false, text: '已取消', keepMs: 3000 });
+            } else {
+                view.endTransferRow(transferId, { ok: false, text: (res && res.error) || '下载失败' });
+            }
+        }
+
+        // ---------------- 脚本 / 批量执行 ----------------
+
+        async saveAsScript(view, selection) {
+            const content = stripPrompts(selection);
+            if (!content) return;
+            if (!window.ScriptManagement || !window.ScriptManagement.openCreate) {
+                Utils.notify.error('脚本管理模块未加载');
+                return;
+            }
+            const first = content.split('\n').find(l => l.trim() && !l.trim().startsWith('#')) || content;
+            const name = first.trim().replace(/\s+/g, ' ').slice(0, 30);
+            try {
+                await window.ScriptManagement.openCreate({ name, content });
+            } catch (e) {
+                Utils.notify.error(`打开新建脚本失败：${e.message}`);
+            }
+        }
+
+        async batchExecute(view, selection) {
+            const command = stripPrompts(selection);
+            if (!command) return;
+            const nav = window.app && window.app.navigationManager;
+            if (!nav || !window.CommandExecution || !window.CommandExecution.prefill) {
+                Utils.notify.error('命令执行模块未加载');
+                return;
+            }
+            nav.navigateTo('commands');
+            try {
+                await window.CommandExecution.prefill({ command, hostIds: [view.host.id] });
+                Utils.notify.info('已预填命令和当前主机，可继续添加主机后执行');
+            } catch (e) {
+                Utils.notify.error(`预填命令失败：${e.message}`);
+            }
         }
 
         _showTabMenu(view, x, y) {
             this._popupMenu(x, y, [
                 { text: '复制标签', action: () => this.open(view.host) },
                 { text: '重新连接', disabled: view.state !== 'closed', action: () => { this.activate(view); view.reconnect(); } },
+                { text: '对此主机运行技能…', disabled: !window.Skx || !view.host, action: () => window.Skx.quickRunMenu({ x, y }, [String(view.host.id)]) },
                 '-',
                 { text: '关闭', action: () => this.closeTab(view) },
                 { text: '关闭其他标签', disabled: this.views.length < 2, action: () => this._closeOthers(view) }

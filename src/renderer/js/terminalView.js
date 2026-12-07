@@ -66,6 +66,32 @@
         }
     }
 
+    /** 拖入文件的本地绝对路径（Electron 的 File.path） */
+    function droppedFilePaths(dataTransfer) {
+        const out = [];
+        const files = dataTransfer && dataTransfer.files ? dataTransfer.files : [];
+        for (let i = 0; i < files.length; i++) {
+            if (files[i].path) out.push(files[i].path);
+        }
+        return out;
+    }
+
+    function formatBytes(n) {
+        if (!Number.isFinite(n) || n < 0) return '-';
+        if (n < 1024) return `${n} B`;
+        const units = ['KB', 'MB', 'GB', 'TB'];
+        let v = n / 1024, i = 0;
+        while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+        return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
+    }
+
+    // 提示符中的完整路径：user@host:/path$  或  [user@host /path]#
+    // CentOS 默认 [user@host dir]# 只有目录名，不以 / 或 ~ 开头，视为无法识别
+    const PROMPT_PATH_RES = [
+        /[\w.-]+@[\w.-]+:\s*((?:~|\/)[^\s]*?)\s*[$#%>]\s*/,
+        /\[[\w.-]+@[\w.-]+\s+((?:~|\/)[^\]]*)\]\s*[$#%>]/
+    ];
+
     function readClipboard() {
         try {
             return clipboard.readText() || '';
@@ -102,6 +128,8 @@
             this.termEl.className = 'terminal-view-xterm';
             this.el.appendChild(this.termEl);
             this.searchBar = null;
+            this.transfers = new Map();    // transferId -> 传输条行
+            this.transferEl = null;
         }
 
         get label() {
@@ -253,6 +281,8 @@
                 this.pasteText(text);
             }, true);
 
+            this._bindDrop();
+
             // 右键：阻止全局右键菜单，按设置执行复制/粘贴或弹出终端菜单
             this.el.addEventListener('contextmenu', (e) => {
                 e.preventDefault();
@@ -277,6 +307,179 @@
 
             this.resizeObserver = new ResizeObserver(() => this.fitNow());
             this.resizeObserver.observe(this.el);
+        }
+
+        // ---------------- 拖拽上传 ----------------
+
+        _bindDrop() {
+            const hasFiles = (e) => !!(e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files'));
+            let depth = 0;
+            this.el.addEventListener('dragenter', (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                if (depth++ === 0) this._showDropMask();
+            });
+            this.el.addEventListener('dragover', (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = this.state === 'ready' ? 'copy' : 'none';
+            });
+            this.el.addEventListener('dragleave', (e) => {
+                if (!hasFiles(e)) return;
+                if (--depth <= 0) { depth = 0; this._hideDropMask(); }
+            });
+            this.el.addEventListener('drop', (e) => {
+                if (!hasFiles(e)) return;
+                e.preventDefault();
+                e.stopPropagation();
+                depth = 0;
+                this._hideDropMask();
+                const files = droppedFilePaths(e.dataTransfer);
+                if (files.length && this.state === 'ready') this.page.uploadFiles(this, files);
+            });
+        }
+
+        _showDropMask() {
+            if (!this.dropMask) {
+                this.dropMask = document.createElement('div');
+                this.dropMask.className = 'terminal-drop-mask';
+                this.dropMask.innerHTML = '<div class="terminal-drop-box"><div class="terminal-drop-title"></div><div class="terminal-drop-path"></div></div>';
+                this.el.appendChild(this.dropMask);
+            }
+            const title = this.dropMask.querySelector('.terminal-drop-title');
+            const pathEl = this.dropMask.querySelector('.terminal-drop-path');
+            if (this.state !== 'ready') {
+                title.textContent = '终端未连接，无法上传';
+                pathEl.textContent = '';
+            } else {
+                title.textContent = '松开上传到当前目录';
+                pathEl.textContent = '正在识别目录…';
+                const token = this._dropToken = {};
+                this.page.resolveCwd(this).then(r => {
+                    if (this._dropToken === token) pathEl.textContent = r.path;
+                }, () => { if (this._dropToken === token) pathEl.textContent = ''; });
+            }
+            this.dropMask.style.display = '';
+        }
+
+        _hideDropMask() {
+            this._dropToken = null;
+            if (this.dropMask) this.dropMask.style.display = 'none';
+        }
+
+        /** 从光标所在行（及上一行，应对提示符折行）的提示符推测当前目录，可能返回 ~ 开头的路径 */
+        guessPromptCwd() {
+            if (!this.term) return null;
+            const buf = this.term.buffer.active;
+            const y = buf.baseY + buf.cursorY;
+            for (let i = y; i >= Math.max(0, y - 1); i--) {
+                const line = buf.getLine(i);
+                if (!line) continue;
+                const text = line.translateToString(true);
+                for (const re of PROMPT_PATH_RES) {
+                    const m = text.match(re);
+                    if (m && m[1]) return m[1].replace(/\/+$/, '') || '/';
+                }
+            }
+            return null;
+        }
+
+        // ---------------- 传输条 ----------------
+
+        /**
+         * 新增一行传输进度。opts: { direction: 'upload'|'download'|'batch', title, onCancel }
+         */
+        startTransferRow(id, { direction, title, onCancel }) {
+            if (!this.transferEl) {
+                this.transferEl = document.createElement('div');
+                this.transferEl.className = 'terminal-transfer';
+                this.el.appendChild(this.transferEl);
+            }
+            const el = document.createElement('div');
+            el.className = `terminal-transfer-row is-${direction}`;
+            el.innerHTML = `
+                <span class="terminal-transfer-icon">${direction === 'download' ? '↓' : '↑'}</span>
+                <div class="terminal-transfer-main">
+                    <div class="terminal-transfer-title"></div>
+                    <div class="terminal-transfer-bar"><div class="terminal-transfer-fill"></div></div>
+                    <div class="terminal-transfer-meta"></div>
+                </div>
+                <div class="terminal-transfer-actions"></div>
+                <button type="button" class="terminal-transfer-close" title="取消">×</button>`;
+            el.querySelector('.terminal-transfer-title').textContent = title;
+            el.querySelector('.terminal-transfer-title').title = title;
+            if (direction === 'batch') el.classList.add('is-indeterminate');
+            const row = { el, totalBytes: 0, perFile: [], lastBytes: 0, lastAt: Date.now(), speed: 0, done: false };
+            el.querySelector('.terminal-transfer-close').addEventListener('click', () => {
+                if (row.done) this._removeTransferRow(id);
+                else if (onCancel) onCancel();
+            });
+            this.transferEl.appendChild(el);
+            this.transfers.set(id, row);
+            return row;
+        }
+
+        /** 主进程推送的进度（terminal:transfer） */
+        handleTransfer(p) {
+            const row = this.transfers.get(p.transferId);
+            if (!row || row.done) return;
+            if (p.phase === 'start') {
+                row.totalBytes = p.totalBytes || 0;
+                return;
+            }
+            if (p.phase !== 'progress') return;
+            row.perFile[p.fileIndex || 0] = p.transferred;
+            const done = row.perFile.reduce((n, v) => n + (v || 0), 0);
+            const total = row.totalBytes || p.total || 0;
+            const now = Date.now();
+            const dt = (now - row.lastAt) / 1000;
+            if (dt >= 0.5) {
+                const inst = (done - row.lastBytes) / dt;
+                row.speed = row.speed ? row.speed * 0.6 + inst * 0.4 : inst;
+                row.lastBytes = done;
+                row.lastAt = now;
+            }
+            const pct = total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : 0;
+            row.el.querySelector('.terminal-transfer-fill').style.width = `${pct}%`;
+            const fileInfo = p.fileCount > 1 ? `${p.fileIndex + 1}/${p.fileCount} ${p.fileName} · ` : '';
+            row.el.querySelector('.terminal-transfer-meta').textContent =
+                `${fileInfo}${pct}% · ${formatBytes(done)} / ${formatBytes(total)}${row.speed > 0 ? ` · ${formatBytes(Math.round(row.speed))}/s` : ''}`;
+        }
+
+        /** 结束一行：ok 时短暂保留（可带操作按钮），失败时保留更久 */
+        endTransferRow(id, { ok, text, action, keepMs }) {
+            const row = this.transfers.get(id);
+            if (!row) return;
+            row.done = true;
+            row.el.classList.remove('is-indeterminate');
+            row.el.classList.add(ok ? 'is-ok' : 'is-failed');
+            row.el.querySelector('.terminal-transfer-fill').style.width = '100%';
+            row.el.querySelector('.terminal-transfer-meta').textContent = text || '';
+            const closeBtn = row.el.querySelector('.terminal-transfer-close');
+            closeBtn.title = '关闭';
+            if (action) {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'terminal-transfer-action';
+                btn.textContent = action.label;
+                btn.addEventListener('click', () => action.run());
+                row.el.querySelector('.terminal-transfer-actions').appendChild(btn);
+            }
+            const ms = keepMs || (action ? 10000 : (ok ? 4000 : 10000));
+            row.timer = setTimeout(() => this._removeTransferRow(id), ms);
+        }
+
+        hasActiveTransfers() {
+            for (const row of this.transfers.values()) if (!row.done) return true;
+            return false;
+        }
+
+        _removeTransferRow(id) {
+            const row = this.transfers.get(id);
+            if (!row) return;
+            clearTimeout(row.timer);
+            row.el.remove();
+            this.transfers.delete(id);
         }
 
         /** 返回 false 表示 xterm 不处理该按键 */
@@ -495,8 +698,8 @@
         handleStatus(p) {
             if (p.zmodem) {
                 const hint = p.zmodem === 'rz'
-                    ? '上传文件请使用左侧「文件上传」功能'
-                    : '下载文件请使用 scp 或 SFTP 客户端';
+                    ? '上传文件：把文件拖到终端窗口，或右键「上传文件到当前目录」'
+                    : '下载文件：选中文件名后右键「下载」';
                 this.term.write(`\r\n${ANSI.yellow(`● 检测到 ${p.zmodem} 命令：终端暂不支持 ZMODEM 文件传输，已自动取消`)}\r\n${ANSI.gray(hint)}\r\n`);
                 return;
             }
@@ -521,6 +724,12 @@
                 case 'ready':
                     this.state = 'ready';
                     this.readyAt = Date.now();
+                    // 「在此目录打开新标签」：登录后进入指定目录（行首空格：HISTCONTROL=ignorespace 时不进历史）
+                    if (this.initialDir) {
+                        const dir = this.initialDir;
+                        this.initialDir = null;
+                        this.sendInput(` cd '${dir.replace(/'/g, `'\\''`)}' && clear\r`);
+                    }
                     if (this.page.isActive(this)) this.focus();
                     break;
                 case 'closed':
@@ -641,6 +850,7 @@
                 this.page.unregisterSession(this.sessionId);
             }
             if (this.ac) this.ac.dispose();
+            for (const row of this.transfers.values()) clearTimeout(row.timer);
             if (this.resizeObserver) this.resizeObserver.disconnect();
             if (this._fitFrame) cancelAnimationFrame(this._fitFrame);
             if (this.gutter) this.gutter.dispose();
@@ -660,6 +870,7 @@
     };
     TerminalView.copyText = copyText;
     TerminalView.readClipboard = readClipboard;
+    TerminalView.formatBytes = formatBytes;
 
     window.TerminalView = TerminalView;
 })();

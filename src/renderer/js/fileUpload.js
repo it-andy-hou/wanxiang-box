@@ -362,7 +362,8 @@
     }
 
     // 创建主机选择器对话框（完全复用命令执行的实现）
-    function createHostSelectorDialog(hosts) {
+    // initialSelected/onConfirm 供其他页面（如文件下载）复用，默认行为不变
+    function createHostSelectorDialog(hosts, initialSelected = selectedHosts, onConfirm = null) {
         const modalOverlay = document.createElement('div');
         modalOverlay.className = 'modal-overlay';
         
@@ -379,7 +380,7 @@
         modalOverlay.innerHTML = `
             <div class="modal" style="max-width: 1000px;">
                 <div class="modal-header">
-                    <h2>选择目标主机 <span id="modalSelectedCount" style="color: var(--primary); font-size: 0.9em; margin-left: 10px;">(已选择 ${selectedHosts.length} 台)</span></h2>
+                    <h2>选择目标主机 <span id="modalSelectedCount" style="color: var(--primary); font-size: 0.9em; margin-left: 10px;">(已选择 ${initialSelected.length} 台)</span></h2>
                     <button class="modal-close">&times;</button>
                 </div>
                 <div class="modal-body" style="padding: 20px;">
@@ -442,7 +443,7 @@
                                         data-environment="${escapeHtml(host.environment || '')}"
                                         data-owner="${escapeHtml(host.owner || '')}"
                                         data-os-type="${escapeHtml(host.osType || host.os_type || '')}">
-                                        <td><input type="checkbox" class="host-checkbox" value="${host.id}" ${selectedHosts.includes(host.id) ? 'checked' : ''}></td>
+                                        <td><input type="checkbox" class="host-checkbox" value="${host.id}" ${initialSelected.includes(host.id) ? 'checked' : ''}></td>
                                         <td>${escapeHtml(host.ip)}</td>
                                         <td>${escapeHtml(host.hostname || '-')}</td>
                                         <td>${escapeHtml(host.systemName || host.system_name || '-')}</td>
@@ -675,8 +676,13 @@
         // 确定按钮
         modalOverlay.querySelector('#confirmHostSelectionBtn').addEventListener('click', () => {
             const checkboxes = modalOverlay.querySelectorAll('.host-checkbox:checked');
-            selectedHosts = Array.from(checkboxes).map(cb => parseInt(cb.value));
-            updateSelectedHostsList();
+            const ids = Array.from(checkboxes).map(cb => parseInt(cb.value));
+            if (onConfirm) {
+                onConfirm(ids);
+            } else {
+                selectedHosts = ids;
+                updateSelectedHostsList();
+            }
             modalOverlay.remove();
         });
 
@@ -1232,6 +1238,17 @@
     } else {
         init();
     }
+
+    // 主机选择弹窗供其他页面复用：open(已选ID数组, 确认回调(ids))
+    window.HostSelectorDialog = {
+        open: async function(initialSelected, onConfirm) {
+            const hosts = await new window.HostService().loadHosts();
+            if (window.connectionMonitor && typeof window.connectionMonitor.performStatusCheck === 'function') {
+                window.connectionMonitor.performStatusCheck().catch(() => {});
+            }
+            document.body.appendChild(createHostSelectorDialog(hosts, initialSelected || [], onConfirm));
+        }
+    };
 
     // 导出到全局（供navigation.js调用）
     window.FileUploadPage = {

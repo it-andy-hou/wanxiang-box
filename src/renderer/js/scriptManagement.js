@@ -935,8 +935,11 @@
     }
 
     // 创建脚本编辑器对话框
-    function createScriptEditorDialog(script = null) {
+    // prefill：新建时预填 { name, content }（如从远程终端选中命令保存为脚本）
+    function createScriptEditorDialog(script = null, prefill = null) {
         const isEdit = script !== null;
+        const initialContent = isEdit ? script.content
+            : (prefill && prefill.content ? `#!/bin/bash\n\n${prefill.content}\n` : '#!/bin/bash\n\n');
         // 构建目录选项（一级平列）
         // 新建脚本时默认选中左侧目录树当前选中的目录（「全部」null 或「未分类」-1 时保持「未分类」）；编辑时按脚本自身目录初始化
         const defaultCatId = !isEdit && currentCategoryFilter !== null && currentCategoryFilter > 0
@@ -962,7 +965,7 @@
                             <div class="form-group" style="margin-bottom: 0;">
                                 <label class="form-label">脚本名称 <span style="color: red;">*</span></label>
                                 <input type="text" class="form-control" id="scriptName"
-                                       value="${isEdit ? escapeHtml(script.name) : ''}"
+                                       value="${isEdit ? escapeHtml(script.name) : escapeHtml((prefill && prefill.name) || '')}"
                                        placeholder="请输入脚本名称" required>
                             </div>
                             <div class="form-group" style="margin-bottom: 0;">
@@ -1021,12 +1024,12 @@
                                         <textarea class="form-control script-code-input" id="scriptContent"
                                                   placeholder="请输入脚本内容" wrap="off"
                                                   style="font-family: var(--font-mono); font-size: 14px; line-height: 1.6; resize: none; flex: 1; height: 100%; padding: 10px 12px; border: 0; border-radius: 0;"
-                                                  required>${isEdit ? escapeHtml(script.content) : '#!/bin/bash\n\n'}</textarea>
+                                                  required>${escapeHtml(initialContent)}</textarea>
                                     </div>
                                     <div class="script-line-status" id="scriptLineCount"></div>
                                 </div>
                                 <div id="scriptPreview" style="flex: 1; display: none; border-radius: 8px; overflow: hidden;">
-                                    <pre style="margin: 0; height: 100%;"><code class="language-bash" style="display: block; padding: 1rem; font-size: 14px; line-height: 1.6; height: 100%; overflow-y: auto;">${isEdit ? escapeHtml(script.content) : '#!/bin/bash\n\n'}</code></pre>
+                                    <pre style="margin: 0; height: 100%;"><code class="language-bash" style="display: block; padding: 1rem; font-size: 14px; line-height: 1.6; height: 100%; overflow-y: auto;">${escapeHtml(initialContent)}</code></pre>
                                 </div>
                             </div>
                         </div>
@@ -1679,7 +1682,7 @@
             if (!this._initialized) {
                 this._initialized = true;
                 console.log('ScriptManagement 初始化');
-                init();
+                this._initPromise = init();
             } else {
                 // 已经初始化过，重置分类筛选到「全部脚本」并重新加载数据
                 console.log('ScriptManagement 重新加载数据');
@@ -1691,6 +1694,15 @@
         },
         loadScripts: loadScripts,
         renderScripts: renderScripts,
+        /** 不切换页面，直接弹出新建脚本对话框并预填内容（远程终端「保存为脚本」） */
+        openCreate: async function(prefill = {}) {
+            if (!this._initialized) {
+                this._initialized = true;
+                this._initPromise = init();
+            }
+            await this._initPromise;
+            document.body.appendChild(createScriptEditorDialog(null, prefill));
+        },
         _initialized: false
     };
 

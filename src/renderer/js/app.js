@@ -121,6 +121,12 @@ class SSHToolsApp {
         Utils.on('#importCsvBtn', 'click', () => { this.closeExcelMenu(); this.importExcel(); });
         Utils.on('#exportCsvBtn', 'click', () => { this.closeExcelMenu(); this.exportExcel(); });
         Utils.on('#batchConnectBtn', 'click', () => this.batchConnectTestWithSelector());
+        // 对勾选的主机运行技能（未勾选时在运行弹窗中选择主机）
+        Utils.on('#hostsRunSkillBtn', 'click', (e) => {
+            if (!window.Skx) return;
+            const ids = this.getSelectedHosts().map(index => this.hosts[index]?.id).filter(Boolean).map(String);
+            window.Skx.quickRunMenu(e.currentTarget, ids);
+        });
         
         // Excel 数据下拉菜单（导入 / 导出 / 下载模板）
         Utils.on('#excelMenuBtn', 'click', () => this.toggleExcelMenu());
@@ -1934,6 +1940,38 @@ class SSHToolsApp {
                             </label>
                             <small class="form-text text-muted">开启后每次请求的完整 Prompt（含脚本内容）将明文记录在本地数据库，仅用于审计排查，请注意数据安全；关闭时仅记录请求字符数。</small>
                         </div>
+                        <details class="form-group" style="margin-bottom: 0.75rem;" ${aiSettings.skillGen && (aiSettings.skillGen.model || aiSettings.skillGen.baseUrl) ? 'open' : ''}>
+                            <summary style="cursor: pointer; font-weight: 500;">技能生成（可选单独模型）</summary>
+                            <small class="form-text text-muted" style="display:block;margin:6px 0 8px;">技能库「新建技能」「让 AI 修改」使用的模型。生成技能包需要较强的模型，留空时使用上面的默认模型。只填模型名时沿用上面的 Base URL 和 Key。</small>
+                            <div style="display:flex;gap:1rem;flex-wrap:wrap;">
+                                <div class="form-group" style="flex:1;min-width:160px;margin-bottom:0.5rem;">
+                                    <label for="aiSkillGenModel">生成模型</label>
+                                    <input type="text" class="form-control" id="aiSkillGenModel" value="${(aiSettings.skillGen && aiSettings.skillGen.model) || ''}" placeholder="留空使用默认模型" autocomplete="off">
+                                </div>
+                                <div class="form-group" style="flex:1;min-width:160px;margin-bottom:0.5rem;">
+                                    <label for="aiSkillReviewModel">审查模型</label>
+                                    <input type="text" class="form-control" id="aiSkillReviewModel" value="${(aiSettings.skillGen && aiSettings.skillGen.reviewModel) || ''}" placeholder="留空与生成模型相同" autocomplete="off">
+                                </div>
+                            </div>
+                            <div style="display:flex;gap:1rem;flex-wrap:wrap;">
+                                <div class="form-group" style="flex:2;min-width:200px;margin-bottom:0.5rem;">
+                                    <label for="aiSkillGenBaseUrl">单独的 Base URL（可选）</label>
+                                    <input type="text" class="form-control" id="aiSkillGenBaseUrl" value="${(aiSettings.skillGen && aiSettings.skillGen.baseUrl) || ''}" placeholder="留空使用默认 Base URL" autocomplete="off">
+                                </div>
+                                <div class="form-group" style="flex:1;min-width:160px;margin-bottom:0.5rem;">
+                                    <label for="aiSkillGenApiKey">单独的 API Key</label>
+                                    <input type="password" class="form-control" id="aiSkillGenApiKey" placeholder="${aiSettings.skillGen && aiSettings.skillGen.hasKey ? '(已存储，留空则不变)' : '填写单独 Base URL 时必填'}" autocomplete="new-password">
+                                </div>
+                                <div class="form-group" style="width:120px;margin-bottom:0.5rem;">
+                                    <label for="aiSkillGenTimeout">请求超时(秒)</label>
+                                    <input type="number" class="form-control" id="aiSkillGenTimeout" value="${(aiSettings.skillGen && aiSettings.skillGen.timeoutSec) || 300}" min="30" max="900">
+                                </div>
+                            </div>
+                            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
+                                <input type="checkbox" id="aiSkillReviewEnabled" ${!aiSettings.skillGen || aiSettings.skillGen.reviewEnabled !== false ? 'checked' : ''}>
+                                <span>生成后进行独立审查（每次约多消耗 1.5 万 Token 输入，能发现诊断逻辑问题）</span>
+                            </label>
+                        </details>
                         ${aiSettings.totalCalls > 0 ? `
                         <div class="ai-usage-stats">累计分析 ${aiSettings.totalCalls} 次 · 消耗 ${aiSettings.totalTokens.toLocaleString()} tokens（输入 ${(aiSettings.totalPromptTokens || 0).toLocaleString()} / 输出 ${(aiSettings.totalCompletionTokens || 0).toLocaleString()}）</div>
                         ` : ''}
@@ -2077,7 +2115,15 @@ class SSHToolsApp {
                                             temperature: aiTemp,
                                             apiKey: aiApiKey.trim(),
                                             disableThinking: !!(aiDisableThinkingEl && aiDisableThinkingEl.checked),
-                                            logFullRequest: !!(aiLogFullEl && aiLogFullEl.checked)
+                                            logFullRequest: !!(aiLogFullEl && aiLogFullEl.checked),
+                                            skillGen: {
+                                                model: ((document.getElementById('aiSkillGenModel') || {}).value || '').trim(),
+                                                reviewModel: ((document.getElementById('aiSkillReviewModel') || {}).value || '').trim(),
+                                                baseUrl: ((document.getElementById('aiSkillGenBaseUrl') || {}).value || '').trim(),
+                                                apiKey: ((document.getElementById('aiSkillGenApiKey') || {}).value || '').trim(),
+                                                timeoutSec: Number((document.getElementById('aiSkillGenTimeout') || {}).value) || 300,
+                                                reviewEnabled: !!(document.getElementById('aiSkillReviewEnabled') || {}).checked
+                                            }
                                         });
                                         if (!aiResult.success) {
                                             Utils.notify.error('大模型设置保存失败: ' + aiResult.message);

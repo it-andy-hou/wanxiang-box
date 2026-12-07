@@ -33,6 +33,16 @@ class NavigationManager {
             onLeave: () => this.saveScriptsState()
         });
         
+        this.pages.set('skills', {
+            id: 'skills',
+            title: '技能库',
+            icon: '✨',
+            description: 'AI 故障排查与巡检技能',
+            breadcrumb: ['技能库'],
+            toolbar: true,
+            onEnter: () => window.SkillLibraryPage && window.SkillLibraryPage.init()
+        });
+
         this.pages.set('tasks', {
             id: 'tasks',
             title: '任务执行',
@@ -76,6 +86,16 @@ class NavigationManager {
             toolbar: true,
             onEnter: () => this.loadFileUploadPage(),
             onLeave: () => this.saveFileUploadState()
+        });
+
+        this.pages.set('filedownload', {
+            id: 'filedownload',
+            title: '文件下载',
+            icon: '📥',
+            description: '从多台主机批量下载文件',
+            breadcrumb: ['文件下载'],
+            toolbar: true,
+            onEnter: () => window.FileDownloadPage && window.FileDownloadPage.init()
         });
         
         this.pages.set('project-tasks', {

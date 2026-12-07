@@ -56,7 +56,7 @@ class SSHService {
                 port: hostData.port || 22,
                 username: hostData.username,
                 keepaliveInterval: 60000,
-                readyTimeout: 10000, // 10秒连接超时
+                readyTimeout: 15000, // 15秒连接超时
                 // 兼容性配置：支持老旧Linux系统
                 algorithms: {
                     kex: [
