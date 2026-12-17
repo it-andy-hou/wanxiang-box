@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>万象匣 WanXiang Box — 跨平台运维自动化管控平台</title>
-<meta name="description" content="万象匣是一款基于 Electron 的跨平台运维自动化管控平台：批量 SSH 主机管理、脚本批量执行、交互式远程终端、AI 脚本生成与风险审查、终端输出 AI 分析、工程化任务编排、文件传输与数据备份，一匣尽揽。">
+<meta name="description" content="万象匣是一款基于 Electron 的跨平台运维自动化管控平台：批量 SSH 主机管理、AI 技能库排障巡检、脚本批量执行、交互式远程终端（多会话广播/按键栏/拖拽传输）、AI 脚本生成与风险审查、批量文件上传下载、工程化任务编排与数据备份，一匣尽揽。">
 <link rel="icon" type="image/png" href="./assets/logo.png">
 <style>
   :root {
@@ -217,13 +217,14 @@
     <div class="container">
       <img class="hero-logo" src="./assets/logo.png" alt="万象匣">
       <h1>一匣尽揽，<span class="accent">批量掌控</span>万千主机</h1>
-      <p class="tagline">基于 Electron 的跨平台运维自动化管控平台 —— 批量 SSH 主机管理、脚本批量执行、交互式远程终端、AI 风险审查与终端输出分析、工程化任务编排、文件传输与数据备份，一站式完成。</p>
+      <p class="tagline">基于 Electron 的跨平台运维自动化管控平台 —— 批量 SSH 主机管理、AI 技能库一键排障巡检、交互式远程终端、AI 脚本生成与风险审查、批量文件上传下载、工程化任务编排与数据备份，一站式完成。</p>
       <div class="hero-badges">
         <span class="badge"><span class="dot ok"></span>Windows / macOS / Linux</span>
         <span class="badge"><span class="dot blue"></span>批量并发执行</span>
+        <span class="badge"><span class="dot violet"></span>AI 技能库排障巡检</span>
         <span class="badge"><span class="dot ok"></span>交互式远程终端</span>
-        <span class="badge"><span class="dot violet"></span>AI 一句话生成脚本</span>
-        <span class="badge"><span class="dot amber"></span>AI 脚本风险审查</span>
+        <span class="badge"><span class="dot amber"></span>AI 脚本生成与审查</span>
+        <span class="badge"><span class="dot blue"></span>批量文件上传 / 下载</span>
         <span class="badge"><span class="dot violet"></span>无需外部数据库</span>
       </div>
       <div class="hero-actions">
@@ -268,12 +269,17 @@
         <div class="feature">
           <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg></div>
           <h3>主机管理</h3>
-          <p>增删改查、标签分类、系统版本筛选、Excel/CSV 批量导入导出、批量连接测试与 Ping 探测；主机密码经系统钥匙串加密存储。</p>
+          <p>增删改查、标签分类、系统版本筛选、批量 IP 搜索内二次级联筛选、Excel/CSV 导入导出、批量连接测试与一键运行技能；主机密码经系统钥匙串加密存储。</p>
+        </div>
+        <div class="feature">
+          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/></svg></div>
+          <h3>AI 技能库</h3>
+          <p>「1 个只读采集脚本 + 1 段 AI 提示词」极简模型，零参数一键完成采集、脱敏（IP 别名映射）与诊断报告；内置 Linux 排障/巡检与 Java 诊断，双栏工作台支持 AI 辅助生成、试跑与 .md 单文件分享。</p>
         </div>
         <div class="feature">
           <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg></div>
           <h3>远程终端</h3>
-          <p>多标签交互式 SSH 终端：关键词高亮、历史命令补全、快捷命令栏、时间戳与行号栏，主机指纹校验与高危粘贴拦截。</p>
+          <p>多标签交互式 SSH 终端：拖拽上传与选中文件名右键下载、多行命令输入框（语法检查与多会话广播）、控制/Vim/tmux 按键栏、81 条预设命令与参数占位符搜索、关键词高亮与指纹校验。</p>
         </div>
         <div class="feature">
           <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg></div>
@@ -312,8 +318,8 @@
         </div>
         <div class="feature">
           <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg></div>
-          <h3>文件传输</h3>
-          <p>批量 SFTP 上传、冲突策略（覆盖 / 备份 / 跳过）、断点进度反馈。</p>
+          <h3>批量文件上传 / 下载</h3>
+          <p>批量 SFTP 上传（覆盖 / 备份 / 跳过）与多主机文件回收：支持目录递归与通配符匹配、下载前预检、sudo 读取、tar.gz 压缩传输、失败主机一键重试。</p>
         </div>
         <div class="feature">
           <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></div>
@@ -336,14 +342,9 @@
           <p>每次 AI 请求的来源、模型、耗时、Token 与错误原文都有记录，超时、网络错误、接口错误一眼区分，可选记录完整请求体用于审计。</p>
         </div>
         <div class="feature">
-          <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="16.5" y1="9.4" x2="7.5" y2="4.21"/><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg></div>
-          <h3>脚本资产备份</h3>
-          <p>JSON 完整备份（目录树、标签、脚本映射一体化），导入导出无损迁移，换机协作两相宜。</p>
-        </div>
-        <div class="feature">
           <div class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg></div>
           <h3>细节体验</h3>
-          <p>全局右键菜单（剪切 / 复制 / 粘贴 / 全选）、字节级上传进度、停滞超时守护，桌面级操作手感。</p>
+          <p>全局右键菜单（剪切 / 复制 / 粘贴 / 全选）、字节级传输进度、停滞超时守护、终端右键一键转脚本或批量执行，桌面级操作手感。</p>
         </div>
       </div>
     </div>
@@ -364,13 +365,13 @@
         </div>
         <div class="step">
           <span class="num">02</span>
-          <h3>编排脚本</h3>
-          <p>在线编辑或用 AI 一句话生成脚本，按目录分类管理，沉淀团队脚本资产；AI 生成 + AI 审查 + 风险门禁为脚本上线全程把关。</p>
+          <h3>编排脚本与技能</h3>
+          <p>在线编辑或用 AI 一句话生成脚本与排障技能，沉淀团队运维资产；只读扫描 + AI 审查 + 风险门禁为线上操作全程把关。</p>
         </div>
         <div class="step">
           <span class="num">03</span>
-          <h3>批量执行</h3>
-          <p>选择主机与脚本并发执行，实时监控进度，结果自动归档并可导出报告。</p>
+          <h3>批量执行与排障</h3>
+          <p>一键批量执行脚本、回收日志或运行 AI 技能生成诊断报告，也可随时切入交互式终端现场排查，结果自动归档导出。</p>
         </div>
       </div>
     </div>

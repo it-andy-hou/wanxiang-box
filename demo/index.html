@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>万象匣 - 在线演示</title>
-    <meta name="description" content="万象匣桌面版界面在线演示：批量 SSH 主机管理、脚本批量执行、工程任务编排。">
+    <meta name="description" content="万象匣桌面版界面在线演示：批量 SSH 主机管理、AI 技能库排障巡检、交互式远程终端、脚本批量执行、批量文件上传下载与工程任务编排。">
     <!-- 字体与桌面版保持一致（jsDelivr CDN 加载 @fontsource-variable 可变字体，失败时回退系统字体） -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/inter@5.3.0/index.min.css">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/noto-sans-sc@5.3.1/index.min.css">
@@ -14,6 +14,7 @@
     <link rel="stylesheet" href="css/components.css">
     <link rel="stylesheet" href="css/enhancements.css">
     <link rel="stylesheet" href="css/terminal.css">
+    <link rel="stylesheet" href="css/skills.css">
     <link rel="stylesheet" href="css/statistics.css">
     <style>
         /* ===== 演示模式专属样式（不影响桌面版） ===== */
@@ -164,10 +165,12 @@
                 <nav class="sidebar-nav">
                     <a href="#" class="nav-item active" data-page="hosts"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="8" x="2" y="2" rx="2" ry="2"/><rect width="20" height="8" x="2" y="14" rx="2" ry="2"/><line x1="6" x2="6.01" y1="6" y2="6"/><line x1="6" x2="6.01" y1="18" y2="18"/></svg></span><span class="nav-item-text">主机管理</span></a>
                     <a href="#" class="nav-item" data-page="scripts"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m18 16 4-4-4-4"/><path d="m6 8-4 4 4 4"/><path d="m14.5 4-5 16"/></svg></span><span class="nav-item-text">脚本管理</span></a>
+                    <a href="#" class="nav-item" data-page="skills"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/><path d="M5 6v4"/><path d="M19 14v4"/><path d="M10 2v2"/><path d="M7 8H3"/><path d="M21 16h-4"/><path d="M11 3H9"/></svg></span><span class="nav-item-text">技能库</span></a>
                     <a href="#" class="nav-item" data-page="tasks"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="6 3 20 12 6 21 6 3"/></svg></span><span class="nav-item-text">脚本执行</span></a>
                     <a href="#" class="nav-item" data-page="commands"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/></svg></span><span class="nav-item-text">命令执行</span></a>
                     <a href="#" class="nav-item" data-page="terminal"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m7 11 2-2-2-2"/><path d="M11 13h4"/><rect width="18" height="18" x="3" y="3" rx="2" ry="2"/></svg></span><span class="nav-item-text">远程终端</span></a>
                     <a href="#" class="nav-item" data-page="fileupload"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></span><span class="nav-item-text">文件上传</span></a>
+                    <a href="#" class="nav-item" data-page="filedownload"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg></span><span class="nav-item-text">文件下载</span></a>
                     <a href="#" class="nav-item" data-page="project-tasks"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M8 13v5"/><path d="M12 13v5"/><path d="M16 13v5"/></svg></span><span class="nav-item-text">工程任务</span></a>
                     <a href="#" class="nav-item" data-page="scheduled"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg></span><span class="nav-item-text">任务调度</span></a>
                     <a href="#" class="nav-item" data-page="history"><span class="nav-item-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/></svg></span><span class="nav-item-text">任务记录</span></a>
@@ -194,6 +197,10 @@
                             <button class="btn btn-secondary" title="清空所有搜索与筛选条件">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
                                 重置
+                            </button>
+                            <button class="btn btn-secondary" id="demoHostsRunSkillBtn" title="对勾选的主机运行技能（故障排查 / 巡检）">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/><path d="m14 7 3 3"/></svg>
+                                运行技能
                             </button>
                             <button class="btn btn-success" title="批量测试主机连接（Ping / SSH）">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
@@ -523,6 +530,37 @@
                     </div>
                 </div>
 
+                <!-- ============ AI 技能库（v2 极简重构：1 个只读脚本 + 1 段 AI 提示词） ============ -->
+                <div class="page" id="page-skills" style="display: none;">
+                    <div class="page-header">
+                        <h2>技能库</h2>
+                        <div class="page-actions">
+                            <button class="btn btn-secondary" id="demoSkillsRunsBtn" title="查看所有技能的运行记录">运行记录</button>
+                            <button class="btn btn-secondary" title="导入 .md / .wxskill / .sh 技能（演示模式）">导入</button>
+                            <button class="btn btn-secondary" title="批量导出、恢复隐藏的内置技能（演示模式）">更多 ▾</button>
+                            <button class="btn btn-primary" id="demoSkillsNewBtn" title="打开双栏工作台（手写、粘贴脚本或让 AI 帮写）">新建技能</button>
+                        </div>
+                    </div>
+                    <div class="toolbar">
+                        <div class="toolbar-left">
+                            <div class="search-bar">
+                                <input type="text" class="form-control" placeholder="搜索技能名称 / 说明 / 标签..." id="demoSkillsSearch">
+                            </div>
+                        </div>
+                        <div class="toolbar-right" style="display: flex; gap: 10px;">
+                            <select class="form-control" id="demoSkillsTagFilter" style="min-width: 120px;">
+                                <option value="">全部标签</option>
+                                <option value="故障排查">故障排查</option>
+                                <option value="巡检">巡检</option>
+                                <option value="Linux">Linux</option>
+                                <option value="Java">Java</option>
+                                <option value="Nginx">Nginx</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="page-content" id="demoSkillsContent"></div>
+                </div>
+
                 <!-- ============ 脚本执行 ============ -->
                 <div class="page" id="page-tasks" style="display: none;">
                     <div class="page-header">
@@ -677,7 +715,8 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                                         <tr><th>任务ID</th><th>任务名称</th><th>脚本名称</th><th>目标主机数</th><th>成功/失败</th><th>状态</th><th>创建时间</th><th>操作</th></tr>
                                     </thead>
                                     <tbody>
-                                        <tr><td>T-20260916-001</td><td>每日磁盘巡检</td><td>check_disk.sh</td><td>5</td><td>4 / 1</td><td><span class="status-badge warning">部分失败</span></td><td>2026-09-16 08:00</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
+                                        <tr><td>D-20261216-009</td><td>Nginx 错误日志回收</td><td><span class="task-source-badge regular">普通任务</span></td><td><span class="task-type-badge file">文件下载</span></td><td>3</td><td>3 / 0</td><td><span class="status-badge success">已完成</span></td><td>2026-12-16 18:40</td><td>2026-12-16 18:40:15</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
+                                    <tr><td>T-20260916-001</td><td>每日磁盘巡检</td><td>check_disk.sh</td><td>5</td><td>4 / 1</td><td><span class="status-badge warning">部分失败</span></td><td>2026-09-16 08:00</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
                                         <tr><td>T-20260915-014</td><td>日志清理</td><td>clean_logs.sh</td><td>12</td><td>12 / 0</td><td><span class="status-badge success">已完成</span></td><td>2026-09-15 23:30</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
                                         <tr><td>T-20260915-009</td><td>进程存活检查</td><td>check_process.sh</td><td>8</td><td>8 / 0</td><td><span class="status-badge success">已完成</span></td><td>2026-09-15 12:00</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
                                     </tbody>
@@ -827,6 +866,12 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                             <button type="button" class="terminal-tabbar-btn active" id="terminalQuickBarBtn" title="显示/隐藏快捷命令栏">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
                             </button>
+                            <button type="button" class="terminal-tabbar-btn active" id="terminalKeyBarBtn" title="显示/隐藏按键栏（Ctrl 组合键、方向键、F1-F12、Vim、tmux）">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9h.01"/><path d="M10 9h.01"/><path d="M14 9h.01"/><path d="M18 9h.01"/><path d="M8 15h8"/></svg>
+                            </button>
+                            <button type="button" class="terminal-tabbar-btn active" id="terminalCmdInputBtn" title="显示/隐藏命令输入框（多行缓冲、语法检查、多会话广播）">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9l3 3-3 3"/><path d="M12 15h5"/></svg>
+                            </button>
                             <button type="button" class="terminal-tabbar-btn" id="terminalSettingsBtn" title="终端设置">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
                             </button>
@@ -884,13 +929,47 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                         </aside>
                         </div>
                         <div class="terminal-quickbar" id="terminalQuickBar">
-                            <select class="terminal-qb-group" id="demoQbGroup" title="切换分组">
+                            <select class="terminal-qb-group" id="demoQbGroup" title="切换分组（内置 10 组 81 条预设命令）">
                                 <option value="common">常用</option>
+                                <option value="sys">系统信息</option>
+                                <option value="res">资源监控</option>
                                 <option value="log">日志</option>
                                 <option value="net">网络</option>
+                                <option value="docker">容器</option>
                             </select>
                             <div class="terminal-qb-list" id="demoQbList"></div>
+                            <button type="button" class="terminal-qb-manage" id="demoQbSearchBtn" title="跨分组搜索快捷命令 (Ctrl+Shift+P / ⌘⇧P)">搜索</button>
                             <button type="button" class="terminal-qb-manage" title="管理快捷命令（演示模式不可用）">管理</button>
+                        </div>
+                        <div class="terminal-quickbar terminal-keybar" id="terminalKeyBar">
+                            <select class="terminal-qb-group" id="demoKbGroup" title="切换按键分组">
+                                <option value="ctrl">控制键</option>
+                                <option value="nav">导航键</option>
+                                <option value="fn">F1-F12</option>
+                                <option value="vim">Vim</option>
+                                <option value="tmux">tmux</option>
+                            </select>
+                            <div class="terminal-qb-list" id="demoKbList"></div>
+                        </div>
+                        <div class="terminal-cmdinput" id="terminalCmdInput">
+                            <div class="terminal-ci-toolbar" id="demoCiToolbar">
+                                <button type="button" class="terminal-ci-btn" id="demoCiClearBtn">清空</button>
+                                <span class="terminal-ci-sep"></span>
+                                <span class="terminal-ci-label">发送给：</span>
+                                <select class="terminal-ci-target" id="demoCiTarget" title="选择发送目标">
+                                    <option value="current">当前会话</option>
+                                    <option value="all">所有已连接会话（广播）</option>
+                                    <option value="selected">手动勾选会话（2 台）</option>
+                                </select>
+                                <span class="terminal-ci-badge" id="demoCiBadge">1 个会话已连接</span>
+                                <span class="terminal-ci-spacer"></span>
+                                <span class="terminal-ci-hint" id="demoCiHint">Enter 换行 · ⌘+Enter 执行</span>
+                                <button type="button" class="terminal-ci-btn" id="demoCiSendBtn" style="color:#38bdf8;">执行</button>
+                                <button type="button" class="terminal-ci-btn terminal-ci-collapse" id="demoCiCollapseBtn" title="折叠/展开输入区">▾</button>
+                            </div>
+                            <textarea class="terminal-ci-text" id="demoCiText" rows="2" spellcheck="false" placeholder="输入单行或多行命令，Enter 换行，⌘/Ctrl+Enter 逐行执行（支持引号/if/for 语法检查、常见拼写提示与广播高危确认）">systemctl status order-service
+df -h /</textarea>
+                            <div class="terminal-ci-issues" id="demoCiIssues"></div>
                         </div>
                         <div class="terminal-statusbar" id="terminalStatusBar">
                             <span class="terminal-status-label" data-field="label">root@192.168.1.11:22</span>
@@ -1027,6 +1106,124 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                     </div>
                 </div>
 
+                <!-- ============ 文件下载（批量文件回收） ============ -->
+                <div class="page" id="page-filedownload" style="display: none;">
+                    <div class="page-header">
+                        <h2>文件下载</h2>
+                        <div class="page-actions">
+                            <button class="btn btn-primary" title="创建文件下载任务">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg>
+                                创建任务
+                            </button>
+                        </div>
+                    </div>
+                    <div class="page-content page-content--scroll">
+                        <div style="padding: 1rem;">
+                            <div class="file-upload-bento-grid">
+                                <section class="file-upload-bento-item file-upload-bento-step1">
+                                    <div class="file-upload-step-header">
+                                        <span class="file-upload-step-badge">1</span>
+                                        <h3>远程路径 <span style="color: red;">*</span></h3>
+                                    </div>
+                                    <div class="file-upload-step-body">
+                                        <textarea class="form-control" id="demoFdPatterns" rows="4" spellcheck="false" style="font-family: var(--font-mono); font-size: 0.85rem;">/var/log/nginx/error.log
+/opt/app/logs/order-*.log
+/data/coredump/</textarea>
+                                        <div class="file-upload-hint-box">
+                                            <span style="color: var(--primary); margin-right: 4px;">ℹ</span>
+                                            通配符支持 <code>*</code> <code>?</code> <code>[0-9]</code>；填目录会递归下载目录内所有文件。单机最多 20000 个文件。
+                                        </div>
+                                        <div style="display: flex; align-items: center; gap: 0.75rem; margin-top: 0.75rem;">
+                                            <button class="btn btn-secondary btn-sm" id="demoFdPreviewBtn">预检</button>
+                                            <span id="demoFdPreviewSummary" style="font-size: 0.85rem; color: var(--text-muted);">3 台主机共匹配 14 个文件，合计 48.6 MB</span>
+                                        </div>
+                                    </div>
+                                </section>
+
+                                <section class="file-upload-bento-item file-upload-bento-step2">
+                                    <div class="file-upload-step-header">
+                                        <span class="file-upload-step-badge">2</span>
+                                        <h3>本地保存 <span style="color: red;">*</span></h3>
+                                    </div>
+                                    <div class="file-upload-step-body">
+                                        <div style="display: flex; gap: 0.5rem;">
+                                            <input type="text" class="form-control" id="demoFdSaveDir" value="~/Downloads/wanxiang-downloads" readonly style="font-family: var(--font-mono); font-size: 0.85rem;">
+                                            <button class="btn btn-secondary btn-sm" style="flex-shrink: 0;">选择...</button>
+                                        </div>
+                                        <div style="margin-top: 1rem;">
+                                            <label class="file-upload-option-label">归档方式</label>
+                                            <div class="file-upload-option-group">
+                                                <label class="file-upload-radio-label"><input type="radio" name="demoFdLayout" value="flat" checked><span>IP/文件名（默认，重名自动加 _2 后缀）</span></label>
+                                                <label class="file-upload-radio-label"><input type="radio" name="demoFdLayout" value="full"><span>IP/完整远程路径</span></label>
+                                            </div>
+                                        </div>
+                                        <div class="file-upload-hint-box" id="demoFdLayoutPreview" style="font-family: var(--font-mono); font-size: 0.8rem;">~/Downloads/wanxiang-downloads/文件下载_20261217/192.168.1.11/error.log</div>
+                                    </div>
+                                </section>
+
+                                <section class="file-upload-bento-item file-upload-bento-step3">
+                                    <div class="file-upload-step-header">
+                                        <span class="file-upload-step-badge">3</span>
+                                        <h3>传输选项</h3>
+                                    </div>
+                                    <div class="file-upload-step-body">
+                                        <div class="file-upload-option-group">
+                                            <label class="file-upload-radio-label"><input type="checkbox" id="demoFdUseSudo"><span>使用 sudo 读取</span></label>
+                                            <div class="file-upload-option-hint" style="margin: -0.3rem 0 0.4rem 1.4rem;">用于 root 才能读的日志、core 文件（需配置免密 NOPASSWD）</div>
+                                            <label class="file-upload-radio-label"><input type="checkbox" id="demoFdCompress"><span>远程先压缩再传（tar.gz）</span></label>
+                                            <div class="file-upload-option-hint" style="margin: -0.3rem 0 0.4rem 1.4rem;">小文件多、日志类建议开启；开启后固定按「IP/完整远程路径」归档</div>
+                                        </div>
+                                        <div style="margin-top: 0.75rem; display: flex; align-items: center; gap: 0.5rem;">
+                                            <label class="file-upload-option-label" style="margin: 0;">单文件上限</label>
+                                            <input type="number" class="form-control" value="1024" style="width: 100px; height: 32px;" readonly>
+                                            <span style="font-size: 0.85rem; color: var(--text-muted);">MB，超过则跳过</span>
+                                        </div>
+                                    </div>
+                                </section>
+
+                                <section class="file-upload-bento-item file-upload-bento-step4">
+                                    <div class="file-upload-step-header">
+                                        <span class="file-upload-step-badge">4</span>
+                                        <h3>选择目标主机 <span style="color: red;">*</span></h3>
+                                    </div>
+                                    <div class="file-upload-step-body" style="display: flex; flex-direction: column;">
+                                        <div style="margin-bottom: 0.5rem;">
+                                            <button class="btn btn-secondary">从主机管理选择</button>
+                                            <button class="btn btn-secondary">清空选择</button>
+                                            <span style="margin-left: 1rem; font-weight: bold;">已选择 3 台</span>
+                                        </div>
+                                        <div style="flex: 1; padding: 0.5rem; background: var(--surface-subtle); border-radius: 6px; max-height: 150px; overflow-y: auto;">
+                                            <span class="badge" style="margin:2px;padding:3px 8px;background:var(--surface-active);border-radius:12px;font-size:12px;">192.168.1.11</span>
+                                            <span class="badge" style="margin:2px;padding:3px 8px;background:var(--surface-active);border-radius:12px;font-size:12px;">192.168.1.12</span>
+                                            <span class="badge" style="margin:2px;padding:3px 8px;background:var(--surface-active);border-radius:12px;font-size:12px;">192.168.1.31</span>
+                                        </div>
+                                    </div>
+                                </section>
+                            </div>
+
+                            <div style="margin-top: 1rem; display: flex; justify-content: flex-end; gap: 0.75rem;">
+                                <button class="btn btn-secondary">取消</button>
+                                <button class="btn btn-success btn-lg">开始下载</button>
+                            </div>
+                        </div>
+
+                        <div class="file-upload-task-history-section" style="padding: 0 1rem 1.5rem;">
+                            <div class="list-section-header"><h3>执行历史</h3></div>
+                            <div class="table-container" style="margin:0;">
+                                <table class="table">
+                                    <thead>
+                                        <tr><th>任务ID</th><th>任务名称</th><th>远程路径</th><th>目标主机数</th><th>成功/失败</th><th>状态</th><th>创建时间</th><th>操作</th></tr>
+                                    </thead>
+                                    <tbody>
+                                        <tr><td>D-20261216-009</td><td>Nginx 错误日志回收</td><td style="font-family:var(--font-mono);font-size:12px;">/var/log/nginx/error.log</td><td>3</td><td>3 / 0</td><td><span class="status-badge success">已完成</span></td><td>2026-12-16 18:40</td><td><button class="btn btn-sm btn-secondary">打开目录</button></td></tr>
+                                        <tr><td>D-20261215-004</td><td>生产堆栈与 GC 日志</td><td style="font-family:var(--font-mono);font-size:12px;">/opt/app/logs/*.log</td><td>6</td><td>6 / 0</td><td><span class="status-badge success">已完成</span></td><td>2026-12-15 11:20</td><td><button class="btn btn-sm btn-secondary">打开目录</button></td></tr>
+                                    </tbody>
+                                </table>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- ============ 任务调度 ============ -->
                 <div class="page" id="page-scheduled" style="display: none;">
                     <div class="page-header">
@@ -1089,7 +1286,7 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                         </div>
                         <div class="toolbar-right">
                             <select class="form-control" style="min-width: 120px;"><option value="">全部来源</option><option>普通任务</option><option>工程任务</option></select>
-                            <select class="form-control" style="min-width: 120px;"><option value="">全部类型</option><option>脚本执行</option><option>命令执行</option><option>文件上传</option><option>工程任务</option></select>
+                            <select class="form-control" style="min-width: 120px;"><option value="">全部类型</option><option>脚本执行</option><option>命令执行</option><option>文件上传</option><option>文件下载</option><option>工程任务</option></select>
                             <select class="form-control" style="min-width: 120px;"><option value="">全部状态</option><option>已完成</option><option>失败</option><option>已取消</option><option>运行中</option></select>
                         </div>
                     </div>
@@ -1100,6 +1297,7 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                                     <tr><th>任务ID</th><th>任务名称</th><th>任务来源</th><th>任务类型</th><th>目标主机</th><th>成功/失败</th><th>状态</th><th>创建时间</th><th>完成时间</th><th>操作</th></tr>
                                 </thead>
                                 <tbody>
+                                    <tr><td>D-20261216-009</td><td>Nginx 错误日志回收</td><td><span class="task-source-badge regular">普通任务</span></td><td><span class="task-type-badge file">文件下载</span></td><td>3</td><td>3 / 0</td><td><span class="status-badge success">已完成</span></td><td>2026-12-16 18:40</td><td>2026-12-16 18:40:15</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
                                     <tr><td>T-20260916-001</td><td>每日磁盘巡检</td><td><span class="task-source-badge regular">普通任务</span></td><td><span class="task-type-badge script">脚本执行</span></td><td>5</td><td>4 / 1</td><td><span class="status-badge warning">部分失败</span></td><td>2026-09-16 08:00</td><td>2026-09-16 08:00:24</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
                                     <tr><td>P-20260915-012</td><td>生产环境批量发布</td><td><span class="task-source-badge project">工程任务</span></td><td><span class="task-type-badge project">工程任务</span></td><td>12</td><td>12 / 0</td><td><span class="status-badge success">已完成</span></td><td>2026-09-15 22:00</td><td>2026-09-15 22:08:41</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
                                     <tr><td>F-20260915-018</td><td>配置文件下发</td><td><span class="task-source-badge regular">普通任务</span></td><td><span class="task-type-badge file">文件上传</span></td><td>3</td><td>3 / 0</td><td><span class="status-badge success">已完成</span></td><td>2026-09-15 21:00</td><td>2026-09-15 21:01:12</td><td><button class="btn btn-sm btn-info">详情</button></td></tr>
@@ -1139,6 +1337,9 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                                 <option value="execution_analysis">执行结果分析</option>
                                 <option value="terminal_analysis">终端输出分析</option>
                                 <option value="generate">脚本生成</option>
+                                <option value="skill_analysis">技能分析</option>
+                                <option value="skill_generate">技能生成</option>
+                                <option value="skill_fix">技能修复</option>
                                 <option value="test">测试连接</option>
                             </select>
                             <select class="form-control" style="min-width: 120px;">
@@ -1160,12 +1361,12 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                                     <tr><th>时间</th><th>来源</th><th>脚本</th><th>模型</th><th>状态</th><th>HTTP</th><th>耗时</th><th>Token</th><th>操作</th></tr>
                                 </thead>
                                 <tbody>
-                                    <tr><td>2026/11/19 09:13:26</td><td>终端输出分析</td><td>root@192.168.1.11</td><td>deepseek-chat</td><td><span class="status-badge status-success">成功</span></td><td>200</td><td>8.4s</td><td>2,481</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
-                                    <tr><td>2026/11/19 09:02:10</td><td>脚本分析</td><td>clean-expired-logs.sh</td><td>deepseek-chat</td><td><span class="status-badge status-success">成功</span></td><td>200</td><td>5.2s</td><td>1,836</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
-                                    <tr><td>2026/11/18 22:41:05</td><td>执行结果分析</td><td>每日磁盘巡检</td><td>qwen-plus</td><td><span class="status-badge status-success">成功</span></td><td>200</td><td style="color: var(--status-warning-fg); font-weight: 600;">12.6s</td><td>4,120</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
-                                    <tr><td>2026/11/18 21:15:47</td><td>脚本生成</td><td>-</td><td>deepseek-chat</td><td><span class="status-badge status-unknown">已取消</span></td><td>-</td><td>3.1s</td><td>-</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
-                                    <tr><td>2026/11/18 17:30:22</td><td>终端输出分析</td><td>app@192.168.1.31</td><td>qwen-plus</td><td><span class="status-badge status-failed" title="HTTP 429: Too Many Requests">接口错误</span></td><td>429</td><td>1.2s</td><td>-</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
-                                    <tr><td>2026/11/18 10:08:13</td><td>测试连接</td><td>-</td><td>gpt-4o-mini</td><td><span class="status-badge status-failed" title="connect ETIMEDOUT">网络错误</span></td><td>-</td><td style="color: var(--status-warning-fg); font-weight: 600;">30.0s</td><td>-</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
+                                    <tr><td>2026/12/17 10:22:14</td><td>技能分析</td><td>Java 应用异常诊断</td><td>deepseek-chat</td><td><span class="status-badge status-success">成功</span></td><td>200</td><td>9.8s</td><td>3,640</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
+                                    <tr><td>2026/12/16 16:05:31</td><td>技能生成</td><td>Nginx 502 快速排查</td><td>deepseek-chat</td><td><span class="status-badge status-success">成功</span></td><td>200</td><td>6.1s</td><td>1,420</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
+                                    <tr><td>2026/12/16 09:13:26</td><td>终端输出分析</td><td>root@192.168.1.11</td><td>deepseek-chat</td><td><span class="status-badge status-success">成功</span></td><td>200</td><td>8.4s</td><td>2,481</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
+                                    <tr><td>2026/12/15 21:02:10</td><td>脚本分析</td><td>clean-expired-logs.sh</td><td>deepseek-chat</td><td><span class="status-badge status-success">成功</span></td><td>200</td><td>5.2s</td><td>1,836</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
+                                    <tr><td>2026/12/15 17:30:22</td><td>终端输出分析</td><td>app@192.168.1.31</td><td>qwen-plus</td><td><span class="status-badge status-failed" title="HTTP 429: Too Many Requests">接口错误</span></td><td>429</td><td>1.2s</td><td>-</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
+                                    <tr><td>2026/12/14 10:08:13</td><td>测试连接</td><td>-</td><td>gpt-4o-mini</td><td><span class="status-badge status-failed" title="connect ETIMEDOUT">网络错误</span></td><td>-</td><td style="color: var(--status-warning-fg); font-weight: 600;">30.0s</td><td>-</td><td><button class="btn btn-sm btn-primary">详情</button></td></tr>
                                 </tbody>
                             </table>
                         </div>
@@ -1262,7 +1463,7 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                 </span>
             </div>
             <div class="footer-right">
-                <span>版本: <span id="demoAppVersion">1.261119.0</span></span>
+                <span>版本: <span id="demoAppVersion">1.261217.0</span></span>
             </div>
         </footer>
 
@@ -1663,21 +1864,29 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
 
                 // ---- 快捷命令栏 ----
                 var QB = {
-                    common: ['df -h', 'free -h', 'top -c', 'uptime', 'ps aux --sort=-%cpu | head -10', 'du -sh /data/* | sort -rh | head'],
-                    log: ['tail -f /var/log/messages', 'journalctl -u nginx -n 100 --no-pager', 'tail -n 200 /var/log/nginx/error.log', 'dmesg -T | tail -20'],
-                    net: ['ip addr', 'ss -tlnp', 'ping -c 4 192.168.1.1', 'curl -I http://127.0.0.1:8080', 'netstat -an | grep ESTABLISHED | wc -l']
+                    common: ['df -h', 'free -h', 'uptime', 'ps aux --sort=-%cpu | head -10', 'ss -lntup 2>/dev/null || netstat -lntup', 'du -sh /data/* | sort -rh | head'],
+                    sys: ['uname -a', 'cat /etc/os-release', 'lscpu | head -20', 'lsblk -f', 'timedatectl || date'],
+                    res: ['vmstat 1 5', 'iostat -xz 1 3', 'ps aux --sort=-%mem | head -15', 'dmesg -T | grep -iE "oom|killed" | tail -20'],
+                    log: ['journalctl -u {{服务名}} -n {{行数:200}} -f', 'tail -n {{行数:200}} -f {{日志文件}}', 'tail -f /var/log/messages', 'dmesg -T | tail -30'],
+                    net: ['ip addr 2>/dev/null || ifconfig', 'ss -s', 'ping -c 4 {{目标IP}}', 'curl -I http://127.0.0.1:{{端口:8080}}'],
+                    docker: ['docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"', 'docker stats --no-stream', 'kubectl get pods -A | grep -v Running']
                 };
                 var groupEl = document.getElementById('demoQbGroup');
                 var listEl = document.getElementById('demoQbList');
                 function renderQb() {
                     listEl.innerHTML = '';
-                    QB[groupEl.value].forEach(function (cmd) {
+                    (QB[groupEl.value] || []).forEach(function (cmd) {
                         var b = document.createElement('button');
                         b.type = 'button';
                         b.className = 'terminal-qb-btn';
                         b.textContent = cmd;
-                        b.title = cmd;
-                        b.addEventListener('click', function () { insertText(cmd); });
+                        b.title = cmd + '（点击粘贴到终端，不自动回车）';
+                        b.addEventListener('click', function () {
+                            var out = cmd.replace(/\{\{([^}:.\s][^}:]*?)(?::([^}]*))?\}\}/g, function (_, k, def) {
+                                return def !== undefined ? def : '<' + k + '>';
+                            });
+                            insertText(out);
+                        });
                         listEl.appendChild(b);
                     });
                 }
@@ -1690,6 +1899,117 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                     qbBar.style.display = show ? '' : 'none';
                     qbToggle.classList.toggle('active', show);
                 });
+                var qbSearchBtn = document.getElementById('demoQbSearchBtn');
+                if (qbSearchBtn) {
+                    qbSearchBtn.addEventListener('click', function () {
+                        groupEl.value = 'log';
+                        renderQb();
+                    });
+                }
+
+                // ---- 按键栏（控制键 / 导航键 / F1-F12 / Vim / tmux） ----
+                var KB = {
+                    ctrl: [['Ctrl+C', '中断'], ['Ctrl+D', 'EOF'], ['Ctrl+Z', '挂起'], ['Ctrl+L', '清屏'], ['Ctrl+R', '搜索历史'], ['Ctrl+A', '行首'], ['Ctrl+E', '行尾'], ['Ctrl+U', '清行首'], ['Ctrl+W', '删词'], ['Ctrl+Q', '解冻']],
+                    nav: [['Esc', ''], ['Tab', ''], ['↑', ''], ['↓', ''], ['←', ''], ['→', ''], ['Home', ''], ['End', ''], ['PgUp', ''], ['PgDn', ''], ['Del', '']],
+                    fn: [['F1', ''], ['F2', ''], ['F3', ''], ['F4', ''], ['F5', ''], ['F6', ''], ['F7', ''], ['F8', ''], ['F9', ''], ['F10', '退出htop'], ['F11', ''], ['F12', '']],
+                    vim: [['Esc', '普通模式'], [':w', '保存'], [':wq', '保存退出'], [':q!', '强制退出'], [':set nu', '行号'], [':set paste', '粘贴模式'], ['gg', '文件头'], ['G', '文件尾'], ['dd', '删行'], ['u', '撤销']],
+                    tmux: [['Ctrl+B', '前缀'], ['d', '脱离'], ['c', '新窗口'], ['n', '下窗口'], ['p', '上窗口'], ['"', '横分屏'], ['%', '竖分屏'], ['o', '切窗格'], ['[', '滚屏']]
+                };
+                var kbGroup = document.getElementById('demoKbGroup');
+                var kbList = document.getElementById('demoKbList');
+                var kbBar = document.getElementById('terminalKeyBar');
+                var kbToggle = document.getElementById('terminalKeyBarBtn');
+                function renderKb() {
+                    if (!kbList) return;
+                    kbList.innerHTML = '';
+                    (KB[kbGroup.value] || []).forEach(function (item) {
+                        var b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = 'terminal-qb-btn terminal-kb-btn';
+                        b.innerHTML = '<span class="terminal-kb-label">' + esc(item[0]) + '</span>' + (item[1] ? '<span class="terminal-kb-hint">' + esc(item[1]) + '</span>' : '');
+                        b.addEventListener('click', function () {
+                            if (item[0] === 'Ctrl+C') { inputEl.textContent = '^C'; }
+                            else if (item[0].charAt(0) === ':') { insertText(item[0]); }
+                        });
+                        kbList.appendChild(b);
+                    });
+                }
+                if (kbGroup) { kbGroup.addEventListener('change', renderKb); renderKb(); }
+                if (kbToggle && kbBar) {
+                    kbToggle.addEventListener('click', function () {
+                        var show = kbBar.style.display === 'none';
+                        kbBar.style.display = show ? '' : 'none';
+                        kbToggle.classList.toggle('active', show);
+                    });
+                }
+
+                // ---- 命令输入框（多行缓冲、本地语法/拼写检查、多会话广播） ----
+                var ciBox = document.getElementById('terminalCmdInput');
+                var ciToggle = document.getElementById('terminalCmdInputBtn');
+                var ciTarget = document.getElementById('demoCiTarget');
+                var ciBadge = document.getElementById('demoCiBadge');
+                var ciText = document.getElementById('demoCiText');
+                var ciIssues = document.getElementById('demoCiIssues');
+                var ciClear = document.getElementById('demoCiClearBtn');
+                var ciSend = document.getElementById('demoCiSendBtn');
+                var ciCollapse = document.getElementById('demoCiCollapseBtn');
+                var ciHint = document.getElementById('demoCiHint');
+                function updateCiTarget() {
+                    if (!ciBox || !ciTarget) return;
+                    var v = ciTarget.value;
+                    var isBc = v !== 'current';
+                    ciBox.classList.toggle('is-broadcast', isBc);
+                    if (v === 'current') ciBadge.textContent = '1 个会话已连接';
+                    else if (v === 'all') ciBadge.textContent = '广播 · 2 个已连接会话（跳过 1 个断开）';
+                    else ciBadge.textContent = '广播 · 已勾选 2 个会话';
+                }
+                function checkCiText() {
+                    if (!ciText || !ciIssues) return;
+                    var txt = ciText.value;
+                    var issues = [];
+                    if (/\brm\s+-[^\n]*r[^\n]*f\b/.test(txt)) issues.push(['high', '命中高危规则：rm -rf（发送前需二次确认，广播模式需输入目标会话数）']);
+                    var sq = (txt.match(/'/g) || []).length, dq = (txt.match(/"/g) || []).length;
+                    if (sq % 2 === 1) issues.push(['error', '单引号未闭合，逐行发送可能导致远端停在续行状态']);
+                    if (dq % 2 === 1) issues.push(['error', '双引号未闭合，逐行发送可能导致远端停在续行状态']);
+                    if (/[“”‘’；｜（）]/.test(txt)) issues.push(['warn', '检测到中文标点，建议替换为英文标点后再执行']);
+                    if (/\b(gerp|suod|systemclt|dokcer|kubeclt)\b/.test(txt)) issues.push(['warn', '检测到疑似拼写错误（如 gerp / systemclt / dokcer）']);
+                    ciIssues.innerHTML = issues.map(function (it) {
+                        return '<div class="terminal-ci-issue level-' + it[0] + '">' + esc(it[1]) + '</div>';
+                    }).join('');
+                }
+                function sendCi() {
+                    if (!ciText) return;
+                    var firstLine = ciText.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean)[0];
+                    if (!firstLine) return;
+                    insertText(firstLine);
+                    ciText.value = '';
+                    checkCiText();
+                }
+                if (ciToggle && ciBox) {
+                    ciToggle.addEventListener('click', function () {
+                        var show = ciBox.style.display === 'none';
+                        ciBox.style.display = show ? '' : 'none';
+                        ciToggle.classList.toggle('active', show);
+                    });
+                }
+                if (ciTarget) { ciTarget.addEventListener('change', updateCiTarget); updateCiTarget(); }
+                if (ciText) {
+                    ciText.addEventListener('input', checkCiText);
+                    ciText.addEventListener('keydown', function (e) {
+                        if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); sendCi(); }
+                    });
+                    checkCiText();
+                }
+                if (ciClear) ciClear.addEventListener('click', function () { ciText.value = ''; checkCiText(); });
+                if (ciSend) ciSend.addEventListener('click', sendCi);
+                if (ciCollapse && ciBox) {
+                    ciCollapse.addEventListener('click', function () {
+                        var collapsed = ciBox.classList.toggle('is-collapsed');
+                        ciCollapse.textContent = collapsed ? '▸' : '▾';
+                        var lines = ciText.value.trim() ? ciText.value.trim().split('\n').length : 0;
+                        ciHint.textContent = collapsed ? ('输入区已收起 · 草稿 ' + lines + ' 行') : 'Enter 换行 · ⌘+Enter 执行';
+                    });
+                }
 
                 // ---- AI 面板 ----
                 var panel = document.getElementById('terminalAiPanel');
@@ -1877,7 +2197,7 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                 hbar('chartOwner', [['张伟', 34], ['王强', 26], ['李娜', 22], ['刘洋', 20], ['侯金刚', 16], ['未分配', 10]], 'var(--chart-4)');
                 donut('chartOsVersion', [['CentOS 7.9', 52], ['Ubuntu 22.04', 38], ['Ubuntu 20.04', 20], ['Rocky 8.8', 12], ['其他', 6]]);
 
-                var days = ['11-13', '11-14', '11-15', '11-16', '11-17', '11-18', '11-19'];
+                var days = ['12-11', '12-12', '12-13', '12-14', '12-15', '12-16', '12-17'];
                 var ok = [40, 49, 37, 52, 46, 58, 47], fail = [2, 2, 1, 3, 1, 3, 1];
                 vbar('chartDailyTrend', days, [
                     { name: '成功', color: 'var(--chart-4)', data: ok },
@@ -1892,7 +2212,7 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                 var dur = [6.2, 5.8, 7.4, 9.1, 6.6, 8.3, 7.0];
                 vbar('chartAiDuration', days, [{ name: '平均耗时（秒）', color: 'var(--chart-5)', data: dur }],
                     { legend: true, valueText: function (i) { return dur[i] + 's'; } });
-                donut('chartAiPurpose', [['终端输出分析', 46], ['脚本分析', 38], ['执行结果分析', 27], ['脚本生成', 19], ['测试连接', 6]]);
+                donut('chartAiPurpose', [['技能分析', 42], ['终端输出分析', 38], ['脚本分析', 29], ['执行结果分析', 18], ['技能/脚本生成', 9]]);
                 hbar('chartModelTokens', [['deepseek-chat', 112300], ['qwen-plus', 58600], ['gpt-4o-mini', 15500]], 'var(--chart-3)');
 
                 // 时间范围按钮：演示仅切换高亮，数据不变
@@ -1902,6 +2222,263 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
                         btn.classList.add('active');
                     });
                 });
+            }
+
+            // ===== AI 技能库演示（v2 极简重构：双栏工作台 + 零参数报告预览） =====
+            function bindSkillsDemo() {
+                var container = document.getElementById('demoSkillsContent');
+                if (!container) return;
+                var searchEl = document.getElementById('demoSkillsSearch');
+                var tagEl = document.getElementById('demoSkillsTagFilter');
+                var newBtn = document.getElementById('demoSkillsNewBtn');
+                var runsBtn = document.getElementById('demoSkillsRunsBtn');
+                var hostsSkillBtn = document.getElementById('demoHostsRunSkillBtn');
+                if (hostsSkillBtn) {
+                    hostsSkillBtn.addEventListener('click', function () {
+                        var nav = document.querySelector('.sidebar-nav .nav-item[data-page="skills"]');
+                        if (nav) nav.click();
+                    });
+                }
+
+                var SKILLS = [
+                    {
+                        id: 'nginx-502', name: 'Nginx 502 快速排查', builtin: false, pinned: true,
+                        desc: '只读采集 Nginx 进程、错误日志尾部、上游端口监听与系统连接数，定位 502 Bad Gateway 根因。',
+                        tags: ['故障排查', 'Nginx'], timeout: 60, lastRun: '2 小时前', severity: 'warning',
+                        script: '#!/usr/bin/env bash\nexport LC_ALL=C\n\necho "=== 1. Nginx 进程与监听 ==="\nps -ef | grep -E "[n]ginx" | head -20\nss -lntup 2>/dev/null | grep -E ":80|:443|:8080"\n\necho "=== 2. 最近错误日志 ==="\ntail -n 40 /var/log/nginx/error.log 2>/dev/null || echo "[SKIPPED] 无权限或日志不存在"',
+                        prompt: '你是资深 Nginx 运维专家。重点区分 upstream Connection refused（上游未启动/端口变更）、upstream timed out（后端卡慢）与文件句柄耗尽，给出直接可执行的只读验证命令。'
+                    },
+                    {
+                        id: 'linux-rca', name: 'Linux 系统通用故障排查', builtin: true, pinned: true,
+                        desc: '只读采集负载、内存与 OOM、磁盘与 I/O、进程与 D 状态、网络连接与丢包、时间同步、系统日志与近期变更，快速定位主机层面常见故障。',
+                        tags: ['故障排查', 'Linux'], timeout: 120, lastRun: '昨天', severity: 'normal',
+                        script: '#!/usr/bin/env bash\nexport LC_ALL=C\n\necho "=== 1. 负载与内存 ==="\nuptime\nfree -h\ndmesg -T 2>/dev/null | grep -iE "oom|killed process" | tail -10\n\necho "=== 2. 磁盘与 inode ==="\ndf -hT\ndf -ih',
+                        prompt: '你是资深 Linux 系统故障排查专家，请结合负载、OOM 日志、磁盘使用率与 D 状态进程给出根因排序、关键证据与安全处置建议。'
+                    },
+                    {
+                        id: 'linux-basic-inspection', name: 'Linux 基础巡检', builtin: true, modified: true, pinned: false,
+                        desc: '日常健康巡检：一键检查磁盘与 inode、只读挂载、可用内存与 Swap、近期 OOM、CPU 负载、僵尸进程、失败的 systemd 服务和时间同步。',
+                        tags: ['巡检', 'Linux'], timeout: 60, lastRun: '今天 08:00', severity: 'warning',
+                        script: '#!/usr/bin/env bash\nexport LC_ALL=C\n\necho "=== 磁盘使用率 ==="\ndf -hP | awk \'NR==1 || $5+0 >= 80 {print}\'\n\necho "=== 失败服务 ==="\nsystemctl --failed --no-pager 2>/dev/null || echo "[SKIPPED]"',
+                        prompt: '请在关键证据最前面输出一张 Markdown 检查项健康汇总表（检查项 / 当前值 / 阈值 / 状态），磁盘 >= 85% 标警告，>= 95% 标严重。'
+                    },
+                    {
+                        id: 'java-app-troubleshoot', name: 'Java 应用异常诊断', builtin: true, pinned: false,
+                        desc: '只读采集主机资源、OOM 线索、Java 进程与 JVM 参数、实时热点线程与堆栈、GC、死锁、网络连接及进程日志异常，定位 Java 应用 CPU 高、内存高、卡顿、报错根因。',
+                        tags: ['故障排查', 'Java'], timeout: 150, lastRun: '3 天前', severity: 'critical',
+                        script: '#!/usr/bin/env bash\nexport LC_ALL=C\n\necho "=== Java 进程 ==="\nps -eo pid,pcpu,pmem,etime,args --sort=-pcpu | grep -E "[j]ava" | head -10\n\necho "=== 热点线程与 GC ==="\ncommand -v jstat >/dev/null && echo "jstat ready" || echo "[SKIPPED] 未找到 jstat"',
+                        prompt: '你是资深 JVM 诊断专家，重点分析高 CPU 线程栈、Full GC 频率、死锁与 OOM 线索；不要建议高峰期直接 jmap -dump 或 kill -9。'
+                    }
+                ];
+
+                function esc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
+
+                function openWorkbench(skill) {
+                    var s = skill || { name: '', desc: '', tags: ['故障排查'], timeout: 120, script: '#!/usr/bin/env bash\nexport LC_ALL=C\n\necho "=== 采集段落 ==="\nuptime\n', prompt: '' };
+                    var wrap = document.createElement('div');
+                    wrap.className = 'skx-overlay';
+                    wrap.innerHTML =
+                        '<div class="skx-panel full" style="max-width:1080px;">' +
+                            '<div class="skx-panel-head"><h3>' + (skill ? '编辑技能 · ' + esc(skill.name) : '新建技能（双栏工作台）') + '</h3>' +
+                                (skill && skill.modified ? '<span class="skx-badge info">已自定义 · 支持一键恢复默认</span>' : '') +
+                                '<button class="skx-close" title="关闭">&times;</button></div>' +
+                            '<div class="skx-panel-body flush">' +
+                                '<div class="skx-wb">' +
+                                    '<div class="skx-wb-top">' +
+                                        '<div class="skx-wb-meta">' +
+                                            '<input class="form-control" id="demoWbName" placeholder="技能名称" value="' + esc(s.name) + '">' +
+                                            '<input class="form-control" id="demoWbDesc" placeholder="一句话说明这个技能解决什么问题" value="' + esc(s.desc) + '">' +
+                                            '<input class="form-control" id="demoWbTags" placeholder="标签（逗号分隔）" value="' + esc((s.tags || []).join(', ')) + '">' +
+                                        '</div>' +
+                                        '<div class="skx-wb-ai">' +
+                                            '<span class="skx-badge info">AI 辅助</span>' +
+                                            '<input class="form-control" id="demoWbAiInput" placeholder="一句话描述需求，例如：帮我写一个排查磁盘 IO 高的只读技能，或调整当前采集项">' +
+                                            '<button class="btn btn-sm btn-primary" id="demoWbAiBtn">AI 生成 / 修改</button>' +
+                                        '</div>' +
+                                        '<div class="skx-wb-examples"><span class="skx-muted">示例：</span>' +
+                                            '<button type="button" class="skx-wb-ex" data-ex="io">排查磁盘 IO 高</button>' +
+                                            '<button type="button" class="skx-wb-ex" data-ex="redis">Redis 延迟与内存巡检</button>' +
+                                        '</div>' +
+                                    '</div>' +
+                                    '<div class="skx-wb-panes">' +
+                                        '<div class="skx-wb-pane">' +
+                                            '<div class="skx-wb-pane-head"><span>只读采集脚本（Bash）</span><span class="skx-grow"></span>' +
+                                                '<label class="skx-wb-opt">超时 <input type="number" class="form-control" value="' + s.timeout + '"> 秒</label>' +
+                                                '<label class="skx-wb-opt"><input type="checkbox"> sudo</label></div>' +
+                                            '<textarea class="skx-mono" id="demoWbScript">' + esc(s.script) + '</textarea>' +
+                                        '</div>' +
+                                        '<div class="skx-wb-pane">' +
+                                            '<div class="skx-wb-pane-head"><span>AI 分析提示词（Markdown）</span><span class="skx-grow"></span>' +
+                                                '<button type="button" class="btn btn-sm btn-secondary" id="demoWbGenPrompt">根据脚本生成提示词</button></div>' +
+                                            '<textarea id="demoWbPrompt" placeholder="填写领域知识、异常阈值标准与安全注意事项（平台自动附加报告结构与防注入规则）">' + esc(s.prompt) + '</textarea>' +
+                                        '</div>' +
+                                    '</div>' +
+                                '</div>' +
+                            '</div>' +
+                            '<div class="skx-panel-foot"><span class="skx-grow">保存前自动执行只读安全扫描与 bash -n 语法检查 · 导出格式为单文件 Markdown (.md)</span>' +
+                                '<button class="btn btn-secondary" data-act="try">试跑 1 台（演示）</button>' +
+                                '<button class="btn btn-primary" data-act="close">关闭演示</button></div>' +
+                        '</div>';
+                    document.body.appendChild(wrap);
+                    function close() { wrap.remove(); }
+                    wrap.querySelector('.skx-close').addEventListener('click', close);
+                    wrap.querySelector('[data-act="close"]').addEventListener('click', close);
+                    wrap.querySelector('[data-act="try"]').addEventListener('click', function () { close(); openReport(skill || SKILLS[0]); });
+                    wrap.querySelectorAll('.skx-wb-ex').forEach(function (btn) {
+                        btn.addEventListener('click', function () {
+                            wrap.querySelector('#demoWbAiInput').value = btn.textContent;
+                        });
+                    });
+                    wrap.querySelector('#demoWbAiBtn').addEventListener('click', function () {
+                        wrap.querySelector('#demoWbName').value = '磁盘 IO 异常排查';
+                        wrap.querySelector('#demoWbDesc').value = '只读采集磁盘吞吐、iowait、D 状态进程与内核块设备报错，定位 IO 瓶颈进程。';
+                        wrap.querySelector('#demoWbTags').value = '故障排查, Linux, 磁盘';
+                        wrap.querySelector('#demoWbScript').value = '#!/usr/bin/env bash\nexport LC_ALL=C\n\necho "=== 1. CPU iowait 与块设备吞吐 ==="\ncommand -v iostat >/dev/null && iostat -xz 1 3 || echo "[SKIPPED] 缺少 iostat"\n\necho "=== 2. D 状态不可中断进程 ==="\nps -eo pid,stat,wchan:24,comm,args | awk \'$2 ~ /D/ {print "[WARN] " $0}\' | head -20';
+                        wrap.querySelector('#demoWbPrompt').value = '你是资深 Linux 存储与性能专家。重点关注 %util > 85%、await 偏高以及持续处于 D 状态的进程，指出最可能的 IO 消耗源与只读复核步骤。';
+                    });
+                    wrap.querySelector('#demoWbGenPrompt').addEventListener('click', function () {
+                        wrap.querySelector('#demoWbPrompt').value = '请根据上述只读采集段落综合评估主机健康状态：先给出结论与严重级别，再按根因可能性列出关键证据与安全处置建议。';
+                    });
+                }
+
+                function openReport(skill) {
+                    var wrap = document.createElement('div');
+                    wrap.className = 'skx-overlay';
+                    wrap.innerHTML =
+                        '<div class="skx-panel full" style="max-width:1020px;">' +
+                            '<div class="skx-panel-head"><h3>运行报告 · ' + esc(skill.name) + '</h3>' +
+                                '<span class="skx-badge warn">警告</span>' +
+                                '<button class="skx-close" title="关闭">&times;</button></div>' +
+                            '<div class="skx-progress"><span>已完成 2/2 台主机 · 已自动脱敏口令并启用 IP 别名映射（IP_1 / IP_2 还原）</span><span class="skx-grow"></span>' +
+                                '<button class="btn btn-sm btn-secondary" data-act="edit">编辑脚本 / 提示词</button></div>' +
+                            '<div class="skx-panel-body flush">' +
+                                '<div class="skx-result">' +
+                                    '<div class="skx-hostlist">' +
+                                        '<div class="skx-hostitem active"><span class="skx-dot warn"></span><div><div>192.168.1.11</div><div class="sub">prod-web-01 · 3.2s</div></div></div>' +
+                                        '<div class="skx-hostitem"><span class="skx-dot ok"></span><div><div>192.168.1.12</div><div class="sub">prod-web-02 · 2.8s</div></div></div>' +
+                                    '</div>' +
+                                    '<div class="skx-main">' +
+                                        '<div class="skx-tabs">' +
+                                            '<div class="skx-tab active" data-t="report">AI 诊断报告</div>' +
+                                            '<div class="skx-tab" data-t="raw">原始采集输出（按段折叠）</div>' +
+                                        '</div>' +
+                                        '<div class="skx-tabbody" id="demoSkxTabBody"></div>' +
+                                    '</div>' +
+                                '</div>' +
+                            '</div>' +
+                            '<div class="skx-panel-foot"><span class="skx-grow">支持不重跑主机直接用最新提示词或补充说明重新分析，及多轮追问</span>' +
+                                '<button class="btn btn-primary" data-act="close">关闭</button></div>' +
+                        '</div>';
+                    document.body.appendChild(wrap);
+                    var tabBody = wrap.querySelector('#demoSkxTabBody');
+                    function showTab(t) {
+                        wrap.querySelectorAll('.skx-tab').forEach(function (el) { el.classList.toggle('active', el.getAttribute('data-t') === t); });
+                        if (t === 'report') {
+                            tabBody.innerHTML =
+                                '<div class="skx-note">本次补充说明：<em>重点排查上午 09:00 后订单接口偶发 502 原因</em></div>' +
+                                '<div class="skx-md">' +
+                                    '<h4>1. 综合结论</h4>' +
+                                    '<p><strong>192.168.1.11</strong> 存在 <span class="skx-badge warn">警告</span>：上游 <code>127.0.0.1:8080</code> 连接被拒绝，且根分区 <code>/</code> 使用率达 <strong>92%</strong>；<strong>192.168.1.12</strong> 各项指标正常。</p>' +
+                                    '<h4>2. 巡检 / 诊断汇总</h4>' +
+                                    '<table><thead><tr><th>主机</th><th>磁盘 /</th><th>内存可用</th><th>关键服务</th><th>状态</th></tr></thead>' +
+                                    '<tbody><tr><td>192.168.1.11</td><td>92%</td><td>2.4 GB</td><td>order-service 未监听</td><td><span class="skx-badge warn">警告</span></td></tr>' +
+                                    '<tr><td>192.168.1.12</td><td>54%</td><td>6.8 GB</td><td>正常</td><td><span class="skx-badge ok">正常</span></td></tr></tbody></table>' +
+                                    '<h4>3. 建议操作</h4>' +
+                                    '<p>先确认 <code>/var/log</code> 磁盘清理空间，再检查 <code>journalctl -u order-service -n 100</code> 定位进程退出原因后恢复服务。</p>' +
+                                '</div>';
+                        } else {
+                            tabBody.innerHTML =
+                                '<details class="skx-section warn" open><summary><span class="skx-badge warn">WARN</span> 1. 磁盘与挂载</summary>' +
+                                '<pre class="skx-pre">Filesystem      Size  Used Avail Use% Mounted on\n<span class="l-warn">[WARN] /dev/vda1  100G   92G  8.0G  92% /</span></pre></details>' +
+                                '<details class="skx-section" open><summary><span class="skx-badge ok">OK</span> 2. 服务与端口</summary>' +
+                                '<pre class="skx-pre">nginx: active (running)\n<span class="l-crit">[CRIT] 127.0.0.1:8080 no listener</span></pre></details>';
+                        }
+                    }
+                    showTab('report');
+                    wrap.querySelectorAll('.skx-tab').forEach(function (el) {
+                        el.addEventListener('click', function () { showTab(el.getAttribute('data-t')); });
+                    });
+                    function close() { wrap.remove(); }
+                    wrap.querySelector('.skx-close').addEventListener('click', close);
+                    wrap.querySelector('[data-act="close"]').addEventListener('click', close);
+                    wrap.querySelector('[data-act="edit"]').addEventListener('click', function () { close(); openWorkbench(skill); });
+                }
+
+                function renderSkills() {
+                    var q = (searchEl ? searchEl.value : '').trim().toLowerCase();
+                    var tag = tagEl ? tagEl.value : '';
+                    var list = SKILLS.filter(function (s) {
+                        if (tag && s.tags.indexOf(tag) < 0) return false;
+                        if (q && (s.name + ' ' + s.desc + ' ' + s.tags.join(' ')).toLowerCase().indexOf(q) < 0) return false;
+                        return true;
+                    });
+                    var mine = list.filter(function (s) { return !s.builtin; });
+                    var builtins = list.filter(function (s) { return s.builtin; });
+                    function card(s) {
+                        var sevMap = { critical: ['fail', '严重'], warning: ['warn', '警告'], normal: ['ok', '正常'] };
+                        var sev = sevMap[s.severity] || ['ok', '正常'];
+                        return '<div class="skx-card" data-id="' + s.id + '">' +
+                            '<div class="skx-card-title"><span class="name" data-act="edit">' + esc(s.name) + '</span>' +
+                                (s.modified ? '<span class="skx-badge info">已自定义</span>' : '') +
+                                '<span class="skx-pin' + (s.pinned ? ' on' : '') + '" title="置顶到主机/终端右键菜单">★</span></div>' +
+                            '<div class="skx-card-desc">' + esc(s.desc) + '</div>' +
+                            '<div class="skx-card-meta">' + s.tags.map(function (t) { return '<span class="skx-badge">' + esc(t) + '</span>'; }).join('') +
+                                '<span class="skx-muted">超时 ' + s.timeout + 's</span></div>' +
+                            '<div class="skx-card-foot">' +
+                                '<span class="skx-dot ' + sev[0] + '"></span><span class="skx-muted" style="font-size:12px;">最近运行：' + s.lastRun + ' · ' + sev[1] + '</span>' +
+                                '<span class="skx-grow"></span>' +
+                                '<button class="btn btn-sm btn-secondary" data-act="edit">编辑</button>' +
+                                '<button class="btn btn-sm btn-primary" data-act="run">运行</button>' +
+                            '</div></div>';
+                    }
+                    var html = '<div class="skx-tipbar"><strong>v2 极简技能库：</strong>1 个只读采集脚本 + 1 段 AI 分析提示词，零参数开箱即用；内置技能可直接修改并一键恢复默认，点击卡片「编辑」或「运行」体验演示。</div>';
+                    if (mine.length) html += '<div class="skx-section-title">我的技能 <span class="skx-badge">' + mine.length + '</span></div><div class="skx-grid">' + mine.map(card).join('') + '</div>';
+                    if (builtins.length) html += '<div class="skx-section-title">内置技能 <span class="skx-badge">' + builtins.length + '</span></div><div class="skx-grid">' + builtins.map(card).join('') + '</div>';
+                    if (!mine.length && !builtins.length) html += '<div class="skx-empty"><h3>没有匹配的技能</h3><p>试试清空搜索条件，或点击右上角「新建技能」让 AI 帮你写一个。</p></div>';
+                    container.innerHTML = html;
+                }
+
+                container.addEventListener('click', function (e) {
+                    var actEl = e.target.closest('[data-act]');
+                    if (!actEl) return;
+                    var cardEl = e.target.closest('.skx-card');
+                    var id = cardEl && cardEl.getAttribute('data-id');
+                    var s = SKILLS.filter(function (x) { return x.id === id; })[0];
+                    if (!s) return;
+                    if (actEl.getAttribute('data-act') === 'edit') openWorkbench(s);
+                    if (actEl.getAttribute('data-act') === 'run') openReport(s);
+                });
+                if (searchEl) searchEl.addEventListener('input', renderSkills);
+                if (tagEl) tagEl.addEventListener('change', renderSkills);
+                if (newBtn) newBtn.addEventListener('click', function () { openWorkbench(null); });
+                if (runsBtn) runsBtn.addEventListener('click', function () { openReport(SKILLS[0]); });
+                renderSkills();
+            }
+
+            // ===== 批量文件下载演示（归档路径预览与预检反馈） =====
+            function bindFileDownloadDemo() {
+                var compress = document.getElementById('demoFdCompress');
+                var preview = document.getElementById('demoFdLayoutPreview');
+                var previewBtn = document.getElementById('demoFdPreviewBtn');
+                var previewSummary = document.getElementById('demoFdPreviewSummary');
+                if (!compress || !preview) return;
+                function syncLayout() {
+                    var flat = document.querySelector('input[name="demoFdLayout"][value="flat"]');
+                    var full = document.querySelector('input[name="demoFdLayout"][value="full"]');
+                    if (flat && full) {
+                        flat.disabled = compress.checked;
+                        if (compress.checked) full.checked = true;
+                        var sample = full.checked ? 'var/log/nginx/error.log' : 'error.log';
+                        preview.textContent = '~/Downloads/wanxiang-downloads/文件下载_20261217/192.168.1.11/' + sample;
+                    }
+                }
+                compress.addEventListener('change', syncLayout);
+                document.querySelectorAll('input[name="demoFdLayout"]').forEach(function (r) { r.addEventListener('change', syncLayout); });
+                if (previewBtn && previewSummary) {
+                    previewBtn.addEventListener('click', function () {
+                        previewSummary.textContent = '预检完成：192.168.1.11 (6 个 / 21.4 MB)、192.168.1.12 (5 个 / 18.2 MB)、192.168.1.31 (3 个 / 9.0 MB)';
+                    });
+                }
             }
 
             // ===== 版本号跟随 GitHub Releases 最新版，拉取失败时保留默认值 =====
@@ -1923,6 +2500,8 @@ Mem:            7.6G  3.0G  4.6G  39%</div>
             bindResultCards();
             bindAddScriptDemo();
             bindExcelMenu();
+            bindSkillsDemo();
+            bindFileDownloadDemo();
             bindTerminalDemo();
             renderStatsDemo();
             syncAppVersion();
