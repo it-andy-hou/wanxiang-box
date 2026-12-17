@@ -770,6 +770,12 @@
                             <button type="button" class="terminal-tabbar-btn" id="terminalQuickBarBtn" title="显示/隐藏快捷命令栏">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/></svg>
                             </button>
+                            <button type="button" class="terminal-tabbar-btn" id="terminalKeyBarBtn" title="显示/隐藏按键栏（Ctrl 组合键、方向键、F1-F12、Vim、tmux）">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9h.01"/><path d="M10 9h.01"/><path d="M14 9h.01"/><path d="M18 9h.01"/><path d="M8 15h8"/></svg>
+                            </button>
+                            <button type="button" class="terminal-tabbar-btn" id="terminalCmdInputBtn" title="显示/隐藏命令输入框">
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 9l3 3-3 3"/><path d="M12 15h5"/></svg>
+                            </button>
                             <button type="button" class="terminal-tabbar-btn" id="terminalSettingsBtn" title="终端设置">
                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7h-9"/><path d="M14 17H5"/><circle cx="17" cy="17" r="3"/><circle cx="7" cy="7" r="3"/></svg>
                             </button>
@@ -782,7 +788,7 @@
                                         <h3>选择主机打开终端</h3>
                                         <button type="button" class="terminal-tabbar-btn" id="terminalPickerClose" title="返回终端 (Esc)">×</button>
                                     </div>
-                                    <input type="text" class="form-control" id="terminalPickerSearch" placeholder="搜索主机名、IP、用户名、系统、环境" autocomplete="off" spellcheck="false">
+                                    <input type="text" class="form-control" id="terminalPickerSearch" placeholder="搜索主机名、IP、用户名、系统、环境（↑↓ 选择，Enter 连接）" autocomplete="off" spellcheck="false">
                                     <div class="terminal-picker-section" style="display: none;">
                                         <div class="terminal-picker-label">最近连接</div>
                                         <div class="terminal-picker-list" id="terminalPickerRecent"></div>
@@ -791,13 +797,15 @@
                                         <div class="terminal-picker-label">全部主机</div>
                                         <div class="terminal-picker-list" id="terminalPickerList"></div>
                                     </div>
-                                    <div class="terminal-picker-hint">复制 Ctrl+Shift+C（macOS ⌘C）· 粘贴 Ctrl+Shift+V（macOS ⌘V）· 搜索 Ctrl+Shift+F（macOS ⌘F）· 字号 Ctrl +/-（macOS ⌘+/-）· 选中输出后点击「问 AI」分析</div>
+                                    <div class="terminal-picker-hint">复制 Ctrl+Shift+C（macOS ⌘C）· 粘贴 Ctrl+Shift+V（macOS ⌘V）· 搜索 Ctrl+Shift+F（macOS ⌘F）· 字号 Ctrl +/-（macOS ⌘+/-）· 搜索快捷命令 Ctrl+Shift+P（macOS ⌘⇧P）· 选中输出后点击「问 AI」分析</div>
                                 </div>
                             </div>
                         </div>
                         <aside class="terminal-ai-panel" id="terminalAiPanel" style="display: none;" aria-label="AI 分析"></aside>
                         </div>
                         <div class="terminal-quickbar" id="terminalQuickBar"></div>
+                        <div class="terminal-quickbar terminal-keybar" id="terminalKeyBar"></div>
+                        <div class="terminal-cmdinput" id="terminalCmdInput"></div>
                         <div class="terminal-statusbar" id="terminalStatusBar">
                             <span class="terminal-status-label" data-field="label">未打开终端</span>
                             <span class="terminal-status-state" data-field="state"></span>
@@ -1380,14 +1388,15 @@
                 </div>
 
                 <!-- AI 请求记录页面 -->
-                <!-- AI 技能包：技能库 -->
+                <!-- 技能库（v2 极简版：1 只读脚本 + 1 AI 提示词） -->
                 <div class="page" id="page-skills" style="display: none;">
                     <div class="page-header">
                         <h2>技能库</h2>
                         <div class="page-actions">
                             <button class="btn btn-secondary" id="skillsRunsBtn" title="查看所有技能的运行记录">运行记录</button>
-                            <button class="btn btn-secondary" id="skillsMoreBtn" title="导入、导出、在外部 AI 中生成">更多 ▾</button>
-                            <button class="btn btn-primary" id="skillsNewBtn" title="用一句话让 AI 生成一个技能">新建技能</button>
+                            <button class="btn btn-secondary" id="skillsImportBtn" title="导入 .md / .wxskill / .sh 技能">导入</button>
+                            <button class="btn btn-secondary" id="skillsMoreBtn" title="批量导出、恢复隐藏的内置技能">更多 ▾</button>
+                            <button class="btn btn-primary" id="skillsNewBtn" title="新建技能（手写、粘贴脚本或让 AI 帮写）">新建技能</button>
                         </div>
                     </div>
                     <div class="toolbar">
@@ -1397,12 +1406,7 @@
                             </div>
                         </div>
                         <div class="toolbar-right" style="display: flex; gap: 10px;">
-                            <select class="form-control" id="skillsModeFilter" style="min-width: 110px;">
-                                <option value="">全部模式</option>
-                                <option value="report">报告模式</option>
-                                <option value="check">检查模式</option>
-                            </select>
-                            <select class="form-control" id="skillsTagFilter" style="min-width: 110px;">
+                            <select class="form-control" id="skillsTagFilter" style="min-width: 120px;">
                                 <option value="">全部标签</option>
                             </select>
                         </div>
@@ -1664,6 +1668,8 @@
     <script src="js/terminalAiPanel.js"></script>
     <script src="js/terminalPage.js"></script>
     <script src="js/terminalQuickBar.js"></script>
+    <script src="js/terminalKeyBar.js"></script>
+    <script src="js/terminalCommandInput.js"></script>
     <script src="js/fileUpload.js"></script>
     <script src="js/fileDownload.js"></script>
     <script src="js/scheduledTasks.js"></script>
@@ -1675,7 +1681,6 @@
     <script src="js/projectTaskExecution.js"></script>
     <script src="js/skills.js"></script>
     <script src="js/skillsRun.js"></script>
-    <script src="js/skillsGen.js"></script>
     <script src="js/navigation.js"></script>
     <script src="js/osLogos.js"></script>
     <script src="js/app.js"></script>

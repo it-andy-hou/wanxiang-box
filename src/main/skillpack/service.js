@@ -1,33 +1,33 @@
-// 技能包服务：技能库存储、内置包同步、运行编排、AI 分析持久化、保留策略（需求文档第 5、6 节）。
-// 依赖全部注入，便于在 node 下用内存数据库测试。
+// 极简技能服务（v2）：技能存储、内置同步与老数据迁移、单脚本运行编排、AI 报告分析、历史保留策略。
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const { validateFiles, validateBundleText, riskKey, serializeBundle } = require('./validate');
-const { compareVersion, bumpVersion, validateParamValues } = require('./manifest');
+const fmt = require('./format');
 const { SkillRunner } = require('./runner');
 const out = require('./output');
-const { analyzeReport, analyzeChecks, MERGED_MAX_HOSTS } = require('./analysis');
+const { analyzeReport, MERGED_MAX_HOSTS, ANALYSIS_TIMEOUT_MS } = require('./analysis');
 
 const T_PACKS = 'skill_packs';
 const T_RUNS = 'skill_runs';
-const T_SNAPSHOTS = 'skill_snapshots';
 
 const RETENTION = {
-    runsWithFiles: 30,               // 每个技能保留原始输出的运行次数
-    maxBytes: 500 * 1024 * 1024,     // 原始输出总大小上限
-    checkDays: 180                   // 检查项结果保留天数
+    runsWithFiles: 30,
+    maxBytes: 500 * 1024 * 1024
 };
-const MAX_CHECK_HOSTS = 500;
-const MAX_REPORT_HOSTS = 50;
+const MAX_HOSTS = 50;
 const MAX_CHAT_ROUNDS = 20;
 
-function contentHash(files) {
-    const h = crypto.createHash('sha256');
-    for (const p of Object.keys(files).sort()) h.update(p).update('\0').update(String(files[p])).update('\0');
-    return h.digest('hex').slice(0, 32);
+function skillHash(s) {
+    return crypto.createHash('sha256')
+        .update(String(s.name || ''))
+        .update('\0').update(String(s.description || ''))
+        .update('\0').update(String(s.script || ''))
+        .update('\0').update(String(s.prompt || ''))
+        .update('\0').update(String(s.timeout_sec || ''))
+        .update('\0').update(String(!!s.sudo))
+        .digest('hex').slice(0, 32);
 }
 
 function newId(prefix) {
@@ -38,22 +38,25 @@ function safeName(s) {
     return String(s).replace(/[^A-Za-z0-9_.-]/g, '_').slice(0, 80);
 }
 
+async function pool(items, limit, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            results[i] = await fn(items[i], i);
+        }
+    });
+    await Promise.all(workers);
+    return results;
+}
+
 class SkillPackService {
-    /**
-     * @param {object} deps
-     *   db: { getTable, setTable }
-     *   dataDir: 运行输出目录（<userData>/skill-runs）
-     *   builtinDir: 内置技能目录
-     *   sshService, NodeSSH, aiService
-     *   loadHost(id) → 含凭据的主机记录
-     *   encryptSecret(plain) / decryptSecret(stored) → { ok, value }
-     *   emit(channel, payload)
-     *   getConcurrency() → 并发数
-     */
     constructor(deps) {
         this.d = deps;
         this.runner = deps.runner || new SkillRunner({ sshService: deps.sshService, NodeSSH: deps.NodeSSH });
         this.active = new Map(); // runId -> { controller }
+        this.builtins = new Map(); // id -> parsed builtin skill
     }
 
     // ------------------------------------------------------------------
@@ -78,112 +81,110 @@ class SkillPackService {
         if (i >= 0) list[i] = run; else list.push(run);
         await this.d.db.setTable(T_RUNS, list);
     }
-    async _snapshot(files) {
-        const hash = contentHash(files);
-        const list = this.d.db.getTable(T_SNAPSHOTS);
-        if (!list.some(s => s.id === hash)) {
-            list.push({ id: hash, files, created_at: new Date().toISOString() });
-            await this.d.db.setTable(T_SNAPSHOTS, list);
-        }
-        return hash;
-    }
-    _loadSnapshot(hash) {
-        const s = this.d.db.getTable(T_SNAPSHOTS).find(x => x.id === hash);
-        return s ? s.files : null;
-    }
     _emit(type, payload) {
         try { this.d.emit && this.d.emit('skill:event', { type, ...payload }); } catch (e) { /* 窗口可能已关闭 */ }
     }
 
     // ------------------------------------------------------------------
-    // 内置技能
+    // 内置同步 & 老数据自动迁移
     // ------------------------------------------------------------------
-    /** 启动时同步内置技能：新增、未修改的直接升级；返回 { added, updated } */
     async syncBuiltins() {
+        const result = { added: [], updated: [], migrated: 0, invalid: [] };
+        const rawList = this._packs();
+        const list = [];
+        for (const rec of rawList) {
+            const wasLegacy = rec && !rec.script && !!rec.files;
+            const m = fmt.migrateLegacyRecord(rec);
+            if (!m) continue;
+            if (!m.content_hash) m.content_hash = skillHash(m);
+            if (wasLegacy) result.migrated++;
+            list.push(m);
+        }
+
         const dir = this.d.builtinDir;
-        const result = { added: [], updated: [], invalid: [] };
-        if (!dir || !fs.existsSync(dir)) return result;
-        const list = this._packs();
-        for (const f of fs.readdirSync(dir).filter(n => n.endsWith('.wxskill')).sort()) {
-            const v = validateBundleText(fs.readFileSync(path.join(dir, f), 'utf8'), { syntaxCheck: false });
-            if (!v.ok) { result.invalid.push(f); console.warn(`[skillpack] 内置技能 ${f} 校验失败`, v.issues.filter(i => i.level === 'error' || i.level === 'risk_high')); continue; }
-            const m = v.manifest;
-            const existing = list.find(p => p.id === m.id);
-            const hash = contentHash(v.files);
-            if (!existing) {
-                list.push(this._record(v, { source: 'builtin', origin: { type: 'builtin' } }));
-                result.added.push(m.id);
-            } else if (existing.source === 'builtin' && (compareVersion(m.version, existing.version) > 0 || (compareVersion(m.version, existing.version) === 0 && existing.content_hash !== hash))) {
-                const rec = this._record(v, { source: 'builtin', origin: { type: 'builtin' } });
-                Object.assign(rec, { pinned: existing.pinned, hidden: existing.hidden, last_params: existing.last_params, presets: existing.presets, created_at: existing.created_at, last_run: existing.last_run });
-                list[list.indexOf(existing)] = rec;
-                result.updated.push(m.id);
+        this.builtins.clear();
+        if (dir && fs.existsSync(dir)) {
+            const files = fs.readdirSync(dir)
+                .filter(n => n.endsWith('.md') || n.endsWith('.wxskill'))
+                .sort();
+            for (const f of files) {
+                const parsed = fmt.parseSkillText(fs.readFileSync(path.join(dir, f), 'utf8'));
+                if (!parsed.ok) { result.invalid.push(f); continue; }
+                const fallbackId = path.basename(f, path.extname(f));
+                const v = fmt.validateSkill({ ...parsed.skill, id: parsed.skill.id || fallbackId }, { syntaxCheck: false });
+                if (!v.ok) {
+                    result.invalid.push(f);
+                    console.warn(`[skill] 内置技能 ${f} 校验失败`, v.issues.filter(i => i.level === 'error' || i.level === 'risk_high'));
+                    continue;
+                }
+                const s = v.skill;
+                const hash = skillHash(s);
+                const riskAck = v.riskKeys.map(k => k.key);
+                this.builtins.set(s.id, { ...s, content_hash: hash, risk_ack: riskAck });
+
+                const idx = list.findIndex(p => p.id === s.id);
+                if (idx < 0) {
+                    const now = new Date().toISOString();
+                    list.push({
+                        ...s,
+                        source: 'builtin',
+                        modified: false,
+                        pinned: false,
+                        hidden: false,
+                        last_hosts: [],
+                        last_run: null,
+                        risk_ack: riskAck,
+                        content_hash: hash,
+                        created_at: now,
+                        updated_at: now
+                    });
+                    result.added.push(s.id);
+                } else {
+                    const ex = list[idx];
+                    // 用户未修改过的内置技能随版本自动刷新
+                    if (ex.source === 'builtin' && !ex.modified && ex.content_hash !== hash) {
+                        list[idx] = {
+                            ...ex,
+                            ...s,
+                            source: 'builtin',
+                            modified: false,
+                            risk_ack: riskAck,
+                            content_hash: hash,
+                            updated_at: new Date().toISOString()
+                        };
+                        result.updated.push(s.id);
+                    }
+                }
             }
         }
         await this._savePacks(list);
         return result;
     }
 
-    _builtinLatest(id) {
-        const p = this._findPack(id);
-        return p && p.source === 'builtin' ? p : null;
-    }
-
-    _record(v, extra = {}) {
-        const m = v.manifest;
-        return {
-            id: m.id,
-            name: m.name,
-            version: m.version,
-            mode: m.mode,
-            description: m.description,
-            tags: m.tags,
-            source: 'local',
-            status: 'active',
-            origin: null,
-            based_on: null,
-            files: v.files,
-            manifest: m,
-            pinned: false,
-            hidden: false,
-            last_params: {},
-            presets: [],
-            risk_ack: v.issues.filter(i => i.level === 'risk_medium').map(i => riskKey(i, v.files)),
-            review: null,
-            content_hash: contentHash(v.files),
-            created_at: new Date().toISOString(),
-            ...extra
-        };
-    }
-
     // ------------------------------------------------------------------
-    // 技能库
+    // 技能库 CRUD
     // ------------------------------------------------------------------
     _summary(p) {
-        const update = this._updateInfo(p);
         return {
-            id: p.id, name: p.name, version: p.version, mode: p.mode, description: p.description, tags: p.tags || [],
-            source: p.source, status: p.status, origin: p.origin, pinned: !!p.pinned, hidden: !!p.hidden,
-            params: (p.manifest.params || []).length, scripts: p.manifest.scripts.length,
-            presets: (p.presets || []).map(x => ({ id: x.id, name: x.name, is_default: !!x.is_default })),
+            id: p.id,
+            name: p.name,
+            description: p.description || '',
+            tags: p.tags || [],
+            source: p.source || 'local',
+            modified: !!p.modified,
+            has_builtin_default: this.builtins.has(p.id),
+            pinned: !!p.pinned,
+            hidden: !!p.hidden,
+            timeout_sec: fmt.clampTimeout(p.timeout_sec),
+            sudo: !!p.sudo,
             last_run: p.last_run || null,
-            review: p.review ? { verdict: p.review.verdict, issues: (p.review.issues || []).length, stale: p.review.content_hash !== p.content_hash } : null,
-            builtin_update: update,
             updated_at: p.updated_at
         };
     }
 
-    _updateInfo(p) {
-        if (!p.based_on || !p.based_on.id) return null;
-        const b = this._builtinLatest(p.based_on.id);
-        if (!b || compareVersion(b.version, p.based_on.version) <= 0) return null;
-        if (p.ignored_builtin_version && compareVersion(b.version, p.ignored_builtin_version) <= 0) return null;
-        return { builtin_id: b.id, from: p.based_on.version, to: b.version };
-    }
-
-    list({ includeHidden = false, includeDrafts = false } = {}) {
+    list({ includeHidden = false } = {}) {
         return this._packs()
-            .filter(p => (includeHidden || !p.hidden) && (includeDrafts || p.status !== 'draft'))
+            .filter(p => includeHidden || !p.hidden)
             .map(p => this._summary(p));
     }
 
@@ -192,28 +193,168 @@ class SkillPackService {
         if (!p) throw new Error('技能不存在');
         return {
             ...this._summary(p),
-            files: p.files,
-            manifest: p.manifest,
-            based_on: p.based_on,
-            review_full: p.review,
-            presets: (p.presets || []).map(x => ({ id: x.id, name: x.name, is_default: !!x.is_default, values: this._maskPresetValues(p, x.values) })),
-            last_params: p.last_params || {},
+            script: p.script || '',
+            prompt: p.prompt || '',
             last_hosts: p.last_hosts || []
         };
-    }
-
-    _maskPresetValues(p, values = {}) {
-        const out2 = { ...values };
-        for (const prm of p.manifest.params || []) {
-            if (prm.type === 'secret') out2[prm.key] = values[prm.key] ? '__SAVED__' : '';
-        }
-        return out2;
     }
 
     exportText(id) {
         const p = this._findPack(id);
         if (!p) throw new Error('技能不存在');
-        return serializeBundle(p.files);
+        return fmt.serializeSkillMd(p);
+    }
+
+    validate({ text, skill } = {}) {
+        let input = skill;
+        let legacy = false;
+        if (text !== undefined) {
+            const parsed = fmt.parseSkillText(text);
+            if (!parsed.ok) {
+                return {
+                    ok: false,
+                    needsRiskAck: false,
+                    skill: null,
+                    issues: [{ level: 'error', file: '导入内容', line: 0, rule: 'PARSE', message: parsed.error || '无法解析内容' }],
+                    riskKeys: [],
+                    summary: { errors: 1, risk_high: 0, risk_medium: 0, warnings: 0 },
+                    conflict: null
+                };
+            }
+            input = parsed.skill;
+            legacy = !!parsed.legacy;
+        }
+        const v = fmt.validateSkill(input || {});
+        const existing = v.skill ? this._findPack(v.skill.id) : null;
+        return {
+            ...v,
+            legacy,
+            conflict: existing ? { id: existing.id, name: existing.name, source: existing.source } : null
+        };
+    }
+
+    /** 新建或更新技能（允许直接修改内置技能，修改后标记 modified=true，可一键恢复默认） */
+    async save(payload = {}) {
+        const existing = payload.id ? this._findPack(payload.id) : null;
+        const v = fmt.validateSkill({
+            id: existing ? existing.id : payload.id,
+            name: payload.name,
+            description: payload.description,
+            tags: payload.tags,
+            script: payload.script,
+            prompt: payload.prompt,
+            timeout_sec: payload.timeout_sec,
+            sudo: payload.sudo
+        });
+        if (!v.ok) {
+            const err = new Error('校验未通过，请先处理错误或高危命令');
+            err.issues = v.issues;
+            throw err;
+        }
+        const acked = new Set([...(existing ? (existing.risk_ack || []) : []), ...(payload.riskAck || [])]);
+        const unacked = v.riskKeys.filter(k => !acked.has(k.key));
+        if (unacked.length) {
+            const err = new Error('脚本包含中危操作，需要确认后才能保存');
+            err.issues = unacked.map(k => k.issue);
+            err.riskKeys = unacked;
+            throw err;
+        }
+
+        const s = v.skill;
+        const hash = skillHash(s);
+        const now = new Date().toISOString();
+
+        if (existing) {
+            const builtin = this.builtins.get(existing.id);
+            const rec = {
+                ...existing,
+                ...s,
+                modified: existing.source === 'builtin' ? (builtin ? hash !== builtin.content_hash : true) : false,
+                risk_ack: v.riskKeys.map(k => k.key),
+                content_hash: hash,
+                hidden: false,
+                updated_at: now
+            };
+            await this._upsertPack(rec);
+            return this.get(rec.id);
+        }
+
+        // 新建或导入
+        let id = s.id;
+        if (this._findPack(id)) {
+            if (payload.conflictAction === 'overwrite') {
+                return this.save({ ...payload, id });
+            }
+            id = fmt.generateId(s.name);
+        }
+        const rec = {
+            ...s,
+            id,
+            source: payload.source || 'local',
+            modified: false,
+            pinned: false,
+            hidden: false,
+            last_hosts: [],
+            last_run: null,
+            risk_ack: v.riskKeys.map(k => k.key),
+            content_hash: hash,
+            created_at: now,
+            updated_at: now
+        };
+        await this._upsertPack(rec);
+        return this.get(rec.id);
+    }
+
+    async resetBuiltin(id) {
+        const builtin = this.builtins.get(id);
+        if (!builtin) throw new Error('该技能没有内置默认版本');
+        const ex = this._findPack(id);
+        const now = new Date().toISOString();
+        const rec = {
+            ...(ex || {}),
+            id: builtin.id,
+            name: builtin.name,
+            description: builtin.description,
+            tags: builtin.tags,
+            script: builtin.script,
+            prompt: builtin.prompt,
+            timeout_sec: builtin.timeout_sec,
+            sudo: builtin.sudo,
+            source: 'builtin',
+            modified: false,
+            hidden: false,
+            pinned: ex ? !!ex.pinned : false,
+            last_hosts: ex ? (ex.last_hosts || []) : [],
+            last_run: ex ? (ex.last_run || null) : null,
+            risk_ack: builtin.risk_ack || [],
+            content_hash: builtin.content_hash,
+            created_at: (ex && ex.created_at) || now,
+            updated_at: now
+        };
+        await this._upsertPack(rec);
+        return this.get(rec.id);
+    }
+
+    async clone(id) {
+        const src = this._findPack(id);
+        if (!src) throw new Error('技能不存在');
+        const now = new Date().toISOString();
+        const name = `${src.name}（副本）`.slice(0, 50);
+        const rec = {
+            ...src,
+            id: fmt.generateId(src.name),
+            name,
+            source: 'local',
+            modified: false,
+            pinned: false,
+            hidden: false,
+            last_hosts: [],
+            last_run: null,
+            created_at: now,
+            updated_at: now
+        };
+        await this._upsertPack(rec);
+        return this.get(rec.id);
     }
 
     async setPinned(id, pinned) {
@@ -224,10 +365,21 @@ class SkillPackService {
         return true;
     }
 
+    pinnedMenu() {
+        return this._packs()
+            .filter(p => !p.hidden && p.pinned)
+            .map(p => ({ id: p.id, name: p.name }));
+    }
+
     async remove(id) {
         const p = this._findPack(id);
         if (!p) return false;
-        if (p.source === 'builtin') { p.hidden = true; p.pinned = false; await this._upsertPack(p); return true; }
+        if (p.source === 'builtin') {
+            p.hidden = true;
+            p.pinned = false;
+            await this._upsertPack(p);
+            return true;
+        }
         await this._savePacks(this._packs().filter(x => x.id !== id));
         return true;
     }
@@ -241,662 +393,426 @@ class SkillPackService {
     }
 
     // ------------------------------------------------------------------
-    // 校验与入库（导入、生成、编辑共用）
+    // 运行输出磁盘读写
     // ------------------------------------------------------------------
-    /** 校验文本或文件，附带 id 冲突信息；不入库 */
-    validate({ text, files }) {
-        const v = text !== undefined ? validateBundleText(text) : validateFiles(files);
-        let conflict = null;
-        if (v.manifest) {
-            const ex = this._findPack(v.manifest.id);
-            if (ex) conflict = { id: ex.id, name: ex.name, version: ex.version, source: ex.source, cmp: compareVersion(v.manifest.version, ex.version) };
-        }
-        return {
-            ok: v.ok, needsRiskAck: v.needsRiskAck, truncated: !!v.truncated,
-            manifest: v.manifest, files: v.files, fixes: v.fixes, issues: v.issues, summary: v.summary,
-            riskKeys: v.issues.filter(i => i.level === 'risk_medium').map(i => ({ key: riskKey(i, v.files), issue: i })),
-            conflict
-        };
+    _runDir(runId) { return path.join(this.d.dataDir, safeName(runId)); }
+    _hostDir(runId, hostId) { return path.join(this._runDir(runId), safeName(hostId)); }
+    _writeText(file, content) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, String(content || ''), 'utf8');
     }
-
-    /**
-     * 入库。服务端重新校验，不信任渲染进程传来的结论。
-     * opts: { files, action: 'new' | 'overwrite' | 'copy' | 'upgrade', riskAck: [key], source, origin, status, keepPresetsFrom }
-     */
-    async save(opts) {
-        const v = validateFiles(opts.files);
-        if (!v.ok) {
-            const err = new Error('技能校验未通过');
-            err.issues = v.issues;
-            throw err;
-        }
-        const needKeys = v.issues.filter(i => i.level === 'risk_medium').map(i => riskKey(i, v.files));
-        const acked = new Set(opts.riskAck || []);
-        const missing = needKeys.filter(k => !acked.has(k));
-        if (missing.length) {
-            const err = new Error(`有 ${missing.length} 个中危项需要确认`);
-            err.riskKeys = missing;
-            throw err;
-        }
-        let files = v.files;
-        let manifest = v.manifest;
-        const existing = this._findPack(manifest.id);
-        const action = opts.action || (existing ? 'overwrite' : 'new');
-
-        if (existing && action === 'copy') {
-            const newIdStr = this._uniqueId(manifest.id);
-            const rv = validateFiles({ ...files, 'skill.yaml': files['skill.yaml'].replace(/^id:.*$/m, `id: ${newIdStr}`) });
-            files = rv.files;
-            manifest = rv.manifest;
-            if (manifest.id !== newIdStr) throw new Error('另存为副本失败：无法改写 id');
-        } else if (existing && existing.source === 'builtin' && opts.source !== 'builtin') {
-            throw new Error('内置技能不能直接覆盖，请先复制');
-        }
-
-        const rec = this._record({ manifest, files, issues: v.issues }, {
-            source: opts.source || (existing && action !== 'copy' ? existing.source : 'local'),
-            origin: opts.origin || (existing && action !== 'copy' ? existing.origin : null),
-            status: opts.status || 'active',
-            risk_ack: needKeys
-        });
-        if (existing && action !== 'copy') {
-            Object.assign(rec, {
-                pinned: existing.pinned, hidden: false, last_params: existing.last_params, presets: existing.presets,
-                based_on: existing.based_on, ignored_builtin_version: existing.ignored_builtin_version,
-                created_at: existing.created_at, last_run: existing.last_run,
-                review: existing.review && existing.review.content_hash === rec.content_hash ? existing.review : (opts.review || null)
-            });
-        }
-        if (opts.based_on) rec.based_on = opts.based_on;
-        if (opts.review) rec.review = opts.review;
-        await this._upsertPack(rec);
-        return this._summary(rec);
+    _readText(file) {
+        try { return fs.readFileSync(file, 'utf8'); } catch (e) { return ''; }
     }
-
-    _uniqueId(base) {
-        const stem = String(base).replace(/-my(-[0-9a-f]{3,})?$/, '').slice(0, 54);
-        for (let i = 0; i < 20; i++) {
-            const id = `${stem}-my${i ? '-' + crypto.randomBytes(2).toString('hex') : ''}`;
-            if (!this._findPack(id)) return id;
-        }
-        return `${stem}-${crypto.randomBytes(4).toString('hex')}`;
-    }
-
-    /** 复制技能（内置技能编辑前必须复制） */
-    async clone(id) {
-        const p = this._findPack(id);
-        if (!p) throw new Error('技能不存在');
-        const newIdStr = this._uniqueId(p.id);
-        const yamlText = p.files['skill.yaml']
-            .replace(/^id:.*$/m, `id: ${newIdStr}`)
-            .replace(/^name:\s*(.*)$/m, (m0, n) => `name: ${String(n).replace(/^["']|["']$/g, '').replace(/（我的）$/, '')}（我的）`);
-        const v = validateFiles({ ...p.files, 'skill.yaml': yamlText });
-        if (!v.ok) throw new Error('复制失败：' + v.issues.filter(i => i.level === 'error').map(i => i.message).join('；'));
-        const rec = this._record(v, {
-            source: 'local',
-            origin: { type: 'clone', from: p.id, from_version: p.version },
-            based_on: p.source === 'builtin' ? { id: p.id, version: p.version, content_hash: p.content_hash } : (p.based_on || null),
-            risk_ack: p.risk_ack
-        });
-        rec.presets = (p.presets || []).map(x => ({ ...x, id: newId('pre') }));
-        await this._upsertPack(rec);
-        return this._summary(rec);
-    }
-
-    /**
-     * 表单式编辑：只修改名称、说明、标签、参数默认值/标签/说明、提示词、脚本标题和超时。
-     * 内容有变化时自动升级 PATCH 版本号。
-     */
-    async updateForm(id, form) {
-        const p = this._findPack(id);
-        if (!p) throw new Error('技能不存在');
-        if (p.source === 'builtin') throw new Error('内置技能不能直接修改，请先复制');
-        const yaml = require('js-yaml');
-        const raw = yaml.load(p.files['skill.yaml'], { schema: yaml.JSON_SCHEMA }) || {};
-        if (form.name !== undefined) raw.name = String(form.name).trim();
-        if (form.description !== undefined) raw.description = String(form.description).trim();
-        if (form.tags !== undefined) raw.tags = (form.tags || []).map(String).filter(Boolean);
-        if (Array.isArray(form.params)) {
-            for (const fp of form.params) {
-                const rp = (raw.params || []).find(x => x && x.key === fp.key);
-                if (!rp) continue;
-                if (fp.label !== undefined) rp.label = String(fp.label);
-                if (fp.help !== undefined) rp.help = String(fp.help);
-                if (fp.default !== undefined && rp.type !== 'secret') rp.default = String(fp.default);
-            }
-        }
-        if (Array.isArray(form.scripts)) {
-            for (const fs2 of form.scripts) {
-                const rs = (raw.scripts || []).find(x => x && (x.file === fs2.file || x === fs2.file));
-                if (!rs || typeof rs !== 'object') continue;
-                if (fs2.title !== undefined) rs.title = String(fs2.title);
-                if (fs2.timeout_sec !== undefined) rs.timeout_sec = Number(fs2.timeout_sec);
-            }
-        }
-        if (Array.isArray(form.checks)) {
-            for (const fc of form.checks) {
-                const rc = (raw.checks || []).find(x => x && x.id === fc.id);
-                if (!rc) continue;
-                if (fc.name !== undefined) rc.name = String(fc.name);
-                if (fc.category !== undefined) rc.category = String(fc.category);
-            }
-        }
-        const files = { ...p.files };
-        if (form.prompt !== undefined) files[p.manifest.ai.prompt] = String(form.prompt).replace(/\r\n?/g, '\n');
-        files['skill.yaml'] = yaml.dump(raw, { lineWidth: 120, noRefs: true, quotingType: '"' });
-        if (contentHash(files) === p.content_hash) return this._summary(p);
-        raw.version = bumpVersion(p.version, 'patch');
-        files['skill.yaml'] = yaml.dump(raw, { lineWidth: 120, noRefs: true, quotingType: '"' });
-        return this.save({ files, action: 'overwrite', riskAck: p.risk_ack });
-    }
-
-    /** 高级编辑：直接保存全部文件；内容变化而版本号未变时自动升级 PATCH */
-    async updateFiles(id, files, riskAck) {
-        const p = this._findPack(id);
-        if (!p) throw new Error('技能不存在');
-        if (p.source === 'builtin') throw new Error('内置技能不能直接修改，请先复制');
-        const v = validateFiles(files);
-        if (!v.manifest) { const e = new Error('技能校验未通过'); e.issues = v.issues; throw e; }
-        if (v.manifest.id !== id) throw new Error('高级编辑中不能修改 id');
-        let next = v.files;
-        if (contentHash(next) !== p.content_hash && compareVersion(v.manifest.version, p.version) <= 0) {
-            next = { ...next, 'skill.yaml': next['skill.yaml'].replace(/^version:.*$/m, `version: ${bumpVersion(p.version, 'patch')}`) };
-        }
-        return this.save({ files: next, action: 'overwrite', riskAck: riskAck || p.risk_ack });
-    }
-
-    // ---- 内置升级 ----
-    builtinDiff(id) {
-        const p = this._findPack(id);
-        if (!p || !p.based_on) throw new Error('该技能不是由内置技能复制而来');
-        const b = this._builtinLatest(p.based_on.id);
-        const oldFiles = this._loadSnapshot(p.based_on.content_hash) || null;
-        return { local: p.files, builtin_new: b ? b.files : null, builtin_old: oldFiles, from: p.based_on.version, to: b ? b.version : null };
-    }
-
-    async adoptBuiltin(id) {
-        const p = this._findPack(id);
-        const info = p && this._updateInfo(p);
-        if (!info) throw new Error('没有可用的内置更新');
-        const b = this._builtinLatest(info.builtin_id);
-        // 本地修改版另存为副本，当前记录替换为内置新版的副本
-        const backupId = this._uniqueId(`${p.id}-backup`);
-        const backup = { ...JSON.parse(JSON.stringify(p)), id: backupId, name: `${p.name}（旧版）`, pinned: false, based_on: null };
-        backup.files['skill.yaml'] = backup.files['skill.yaml'].replace(/^id:.*$/m, `id: ${backupId}`).replace(/^name:.*$/m, `name: ${backup.name}`);
-        const bv = validateFiles(backup.files);
-        if (bv.manifest) { backup.files = bv.files; backup.manifest = bv.manifest; backup.content_hash = contentHash(bv.files); }
-        await this._upsertPack(backup);
-        const files = { ...b.files, 'skill.yaml': b.files['skill.yaml'].replace(/^id:.*$/m, `id: ${p.id}`).replace(/^name:.*$/m, `name: ${p.name}`) };
-        await this._snapshot(b.files);
-        const res = await this.save({ files, action: 'overwrite', riskAck: b.risk_ack, based_on: { id: b.id, version: b.version, content_hash: b.content_hash } });
-        return { ...res, backup_id: backupId };
-    }
-
-    async ignoreBuiltinUpdate(id) {
-        const p = this._findPack(id);
-        const info = p && this._updateInfo(p);
-        if (!info) return false;
-        p.ignored_builtin_version = info.to;
-        await this._upsertPack(p);
-        return true;
-    }
-
-    // ---- 参数预设 ----
-    async savePreset(id, { presetId, name, values, is_default }) {
-        const p = this._findPack(id);
-        if (!p) throw new Error('技能不存在');
-        const nm = String(name || '').trim();
-        if (!nm) throw new Error('请填写预设名称');
-        p.presets = p.presets || [];
-        let pre = presetId ? p.presets.find(x => x.id === presetId) : null;
-        const prev = pre ? pre.values : {};
-        const stored = {};
-        for (const prm of p.manifest.params || []) {
-            const v = values ? values[prm.key] : undefined;
-            if (prm.type === 'secret') {
-                if (v === '__SAVED__' || v === undefined) { if (prev[prm.key]) stored[prm.key] = prev[prm.key]; }
-                else if (v) stored[prm.key] = this.d.encryptSecret ? this.d.encryptSecret(String(v)) : String(v);
-            } else if (v !== undefined) stored[prm.key] = String(v);
-        }
-        const { errors } = validateParamValues(p.manifest, this._decryptValues(p, stored));
-        const hard = errors.filter(e => !/必填/.test(e));
-        if (hard.length) throw new Error(hard.join('；'));
-        if (!pre) { pre = { id: newId('pre') }; p.presets.push(pre); }
-        Object.assign(pre, { name: nm, values: stored, is_default: !!is_default });
-        if (pre.is_default) p.presets.forEach(x => { if (x !== pre) x.is_default = false; });
-        await this._upsertPack(p);
-        return { id: pre.id, name: pre.name, is_default: pre.is_default };
-    }
-
-    async deletePreset(id, presetId) {
-        const p = this._findPack(id);
-        if (!p) throw new Error('技能不存在');
-        p.presets = (p.presets || []).filter(x => x.id !== presetId);
-        await this._upsertPack(p);
-        return true;
-    }
-
-    _decryptValues(p, values = {}) {
-        const res = { ...values };
-        for (const prm of p.manifest.params || []) {
-            if (prm.type === 'secret' && res[prm.key]) {
-                const d = this.d.decryptSecret ? this.d.decryptSecret(res[prm.key]) : { ok: true, value: res[prm.key] };
-                res[prm.key] = d.ok ? d.value : '';
-            }
-        }
-        return res;
-    }
-
-    /** 置顶菜单：置顶技能及其预设 */
-    pinnedMenu() {
-        return this._packs().filter(p => p.pinned && !p.hidden && p.status !== 'draft').map(p => ({
-            id: p.id, name: p.name, mode: p.mode,
-            needs_params: (p.manifest.params || []).some(x => x.required && !x.default),
-            presets: (p.presets || []).map(x => ({ id: x.id, name: x.name }))
-        }));
+    _writeJson(file, obj) { this._writeText(file, JSON.stringify(obj, null, 2)); }
+    _readJson(file) {
+        try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; }
     }
 
     // ------------------------------------------------------------------
-    // 运行
+    // 运行编排
     // ------------------------------------------------------------------
-    /**
-     * 预检：参数校验、主机数量限制、sudo 提示、AI 调用估算。不启动运行。
-     */
-    preflight({ skillId, hostIds = [], values = {}, presetId, multiHost, aiEnabled = true }) {
-        const p = this._findPack(skillId);
-        if (!p) throw new Error('技能不存在');
-        const m = p.manifest;
-        const resolved = this._resolveValues(p, values, presetId);
-        const { errors } = validateParamValues(m, resolved);
-        const warnings = [];
-        const scope = m.mode === 'report' && hostIds.length > 1 ? (multiHost || m.ai.multi_host) : 'per_host';
-        let aiCalls = 0;
-        if (aiEnabled && m.ai.send !== 'never') {
-            if (m.mode === 'report') aiCalls = scope === 'merged' ? 1 : hostIds.length;
-            else aiCalls = Math.max(1, Math.ceil(hostIds.length * m.ai.max_input_chars / 4 / m.ai.merged_max_input_chars));
+    async startRun({ skillId, hostIds = [], note = '', aiEnabled = true, trial = false, multiHost, overrideSkill = null, riskAck = [] }) {
+        let skill;
+        if (overrideSkill) {
+            const v = fmt.validateSkill({ ...overrideSkill, name: overrideSkill.name || '临时调试' }, { syntaxCheck: false });
+            if (!v.ok) {
+                const err = new Error('脚本校验未通过，无法运行');
+                err.issues = v.issues;
+                throw err;
+            }
+            const acked = new Set(riskAck);
+            const unacked = v.riskKeys.filter(k => !acked.has(k.key));
+            if (unacked.length) {
+                const err = new Error('脚本包含中危操作，需要确认后才能运行');
+                err.issues = unacked.map(k => k.issue);
+                err.riskKeys = unacked;
+                throw err;
+            }
+            skill = { ...v.skill, id: skillId || v.skill.id };
+        } else {
+            const p = this._findPack(skillId);
+            if (!p) throw new Error('技能不存在');
+            skill = p;
         }
-        if (m.mode === 'report' && scope === 'merged' && hostIds.length > MERGED_MAX_HOSTS) errors.push(`合并分析最多 ${MERGED_MAX_HOSTS} 台主机，请切换为逐台分析或减少主机`);
-        if (m.mode === 'report' && hostIds.length > MAX_REPORT_HOSTS) errors.push(`报告模式一次最多 ${MAX_REPORT_HOSTS} 台主机`);
-        if (m.mode === 'check' && hostIds.length > MAX_CHECK_HOSTS) errors.push(`检查模式一次最多 ${MAX_CHECK_HOSTS} 台主机`);
-        if (!hostIds.length) errors.push('请选择主机');
-        if (m.applies_to.requires_root) warnings.push('该技能需要 root 权限才能采集完整数据，非 root 账号的主机部分采集项会被跳过');
-        const sudoScripts = m.scripts.filter(s => s.sudo).map(s => s.title);
-        if (sudoScripts.length) warnings.push(`以下脚本会以 sudo -n 执行（需要免密 sudo）：${sudoScripts.join('、')}`);
-        const confirmMany = m.mode === 'report' && scope === 'per_host' && aiEnabled && hostIds.length > 5;
-        const estTokens = aiCalls ? Math.round(aiCalls * (scope === 'merged' ? m.ai.merged_max_input_chars : m.ai.max_input_chars) / 1.6) : 0;
-        return { ok: errors.length === 0, errors, warnings, scope, aiCalls, estTokens, confirmMany, mode: m.mode };
-    }
 
-    _resolveValues(p, values = {}, presetId) {
-        const base = {};
-        const pre = presetId ? (p.presets || []).find(x => x.id === presetId) : null;
-        if (pre) Object.assign(base, this._decryptValues(p, pre.values));
-        for (const [k, v] of Object.entries(values || {})) {
-            if (v === '__SAVED__') continue; // 使用预设中保存的口令
-            if (v === undefined || v === null) continue;
-            base[k] = v;
-        }
-        return base;
-    }
-
-    /**
-     * 启动运行，立即返回 runId；进度通过 emit('skill:event') 推送。
-     * opts: { skillId, hostIds, values, presetId, multiHost, aiEnabled, trial, trigger, genSessionId }
-     *   草稿（生成会话的产出）同样以技能记录保存，status=draft，可直接试运行
-     */
-    async startRun(opts) {
-        const p = this._findPack(opts.skillId);
-        if (!p) throw new Error('技能不存在');
-        const pre = this.preflight(opts);
-        if (!pre.ok) throw new Error(pre.errors.join('；'));
-        const values = this._resolveValues(p, opts.values, opts.presetId);
-        const { values: finalValues, errors } = validateParamValues(p.manifest, values);
-        if (errors.length) throw new Error(errors.join('；'));
+        const uniqueHosts = [...new Set((hostIds || []).map(String).filter(Boolean))];
+        if (!uniqueHosts.length) throw new Error('请至少选择一台主机');
+        if (trial && uniqueHosts.length > 1) uniqueHosts.length = 1;
+        if (uniqueHosts.length > MAX_HOSTS) throw new Error(`单次运行最多支持 ${MAX_HOSTS} 台主机`);
 
         const hosts = [];
-        for (const hid of opts.hostIds) {
+        for (const hid of uniqueHosts) {
             const h = await this.d.loadHost(hid);
             if (!h) throw new Error(`主机 ${hid} 不存在`);
             hosts.push(h);
         }
-        const snapshotHash = await this._snapshot(p.files);
-        const secretKeys = (p.manifest.params || []).filter(x => x.type === 'secret').map(x => x.key);
-        const shownParams = {};
-        for (const [k, v] of Object.entries(finalValues)) shownParams[k] = secretKeys.includes(k) ? (v ? '（已填写）' : '（未填写）') : v;
+
+        const scope = multiHost || (hosts.length > 1 && hosts.length <= MERGED_MAX_HOSTS ? 'merged' : 'per_host');
+        const runId = newId('run');
+        const now = new Date().toISOString();
 
         const run = {
-            id: newId('run'),
-            skill_id: p.id, skill_name: p.name, skill_version: p.version, mode: p.mode,
-            snapshot_hash: snapshotHash,
-            params: shownParams,
-            preset_id: opts.presetId || null,
-            multi_host: pre.scope,
-            ai_enabled: opts.aiEnabled !== false && p.manifest.ai.send !== 'never',
-            trigger: opts.trial ? 'trial' : (opts.trigger || 'manual'),
-            gen_session_id: opts.genSessionId || null,
+            id: runId,
+            skill_id: skill.id,
+            skill_name: skill.name,
+            note: String(note || '').trim(),
+            skill_snapshot: {
+                name: skill.name,
+                description: skill.description || '',
+                script: skill.script,
+                prompt: skill.prompt || '',
+                timeout_sec: fmt.clampTimeout(skill.timeout_sec),
+                sudo: !!skill.sudo
+            },
+            trigger: trial ? 'trial' : 'manual',
             status: 'running',
-            hosts: hosts.map(h => ({ host_id: h.id, host_name: h.hostname || h.name || h.ip, ip: h.ip, status: 'pending', scripts: [] })),
-            ai: { status: 'pending', analyses: [] },
+            ai_enabled: !!aiEnabled,
+            multi_host: scope,
             keep: false,
-            created_at: new Date().toISOString()
+            files_purged: false,
+            hosts: hosts.map(h => ({
+                host_id: String(h.id),
+                host_name: h.hostname || h.name || h.ip || String(h.id),
+                status: 'pending',
+                env: null,
+                error: '',
+                severity: '',
+                script: null
+            })),
+            ai: { status: aiEnabled ? 'pending' : 'disabled', analyses: [] },
+            created_at: now,
+            finished_at: null
         };
-        await this._saveRun(run);
 
-        // 记住上次参数（不含口令）
-        const last = {};
-        for (const [k, v] of Object.entries(finalValues)) if (!secretKeys.includes(k)) last[k] = v;
-        p.last_params = last;
-        p.last_hosts = opts.hostIds.slice(0, 50);
-        await this._upsertPack(p);
+        await this._saveRun(run);
+        if (!trial && !overrideSkill) {
+            const p = this._findPack(skill.id);
+            if (p) { p.last_hosts = uniqueHosts; await this._upsertPack(p); }
+        }
 
         const controller = new AbortController();
-        this.active.set(run.id, { controller });
-        this._execute(run, p, hosts, finalValues, controller.signal).catch(e => {
-            console.error('[skillpack] 运行异常:', e);
-        }).finally(() => this.active.delete(run.id));
-        return { runId: run.id };
+        this.active.set(runId, { controller });
+        this._executeRun(run, hosts, skill, controller.signal)
+            .catch(e => console.error('[skill] 运行异常:', e))
+            .finally(() => this.active.delete(runId));
+
+        return { runId };
     }
 
     stopRun(runId) {
-        const a = this.active.get(runId);
-        if (!a) return false;
-        a.controller.abort();
+        const act = this.active.get(runId);
+        if (!act) return false;
+        act.controller.abort();
         return true;
     }
 
-    _runDir(runId) {
-        return path.join(this.d.dataDir, safeName(runId));
-    }
-
-    _writeFile(runId, rel, content) {
-        const file = path.join(this._runDir(runId), rel);
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        fs.writeFileSync(file, typeof content === 'string' ? content : JSON.stringify(content, null, 1), 'utf8');
-    }
-
-    _readFile(runId, rel, json = false) {
-        const file = path.join(this._runDir(runId), rel);
-        if (!fs.existsSync(file)) return null;
-        const t = fs.readFileSync(file, 'utf8');
-        if (!json) return t;
-        try { return JSON.parse(t); } catch (e) { return null; }
-    }
-
-    async _execute(run, pack, hosts, values, signal) {
-        const m = pack.manifest;
-        const concurrency = Math.max(1, Math.min(hosts.length, Number(this.d.getConcurrency ? this.d.getConcurrency() : 10) || 10));
+    async _executeRun(run, hosts, skill, signal) {
+        const concurrency = Math.max(1, Number(this.d.getConcurrency && this.d.getConcurrency()) || 10);
         const hostResults = new Array(hosts.length);
-        const hostChecks = {};
-        let next = 0;
-        this._emit('run_start', { runId: run.id, skillId: pack.id });
 
-        const worker = async () => {
-            while (next < hosts.length) {
-                const i = next++;
-                const h = hosts[i];
-                const rh = run.hosts[i];
-                if (signal.aborted) { rh.status = 'stopped'; rh.error = '已停止'; continue; }
-                rh.status = 'running';
-                this._emit('host', { runId: run.id, index: i, host: rh });
-                const res = await this.runner.runHost({
-                    host: h, manifest: m, files: pack.files, values, runId: run.id, signal,
-                    onEvent: e => this._emit('host_progress', { runId: run.id, index: i, event: e })
-                });
-                const hostDir = safeName(String(h.id));
-                res.scripts.forEach((s, si) => {
-                    this._writeFile(run.id, `${hostDir}/${si + 1}.stdout`, s.stdout || '');
-                    if (s.stderr) this._writeFile(run.id, `${hostDir}/${si + 1}.stderr`, s.stderr);
-                });
-                const scripts = res.scripts.map(s => {
-                    const parsed = out.parseScriptOutput(s.stdout);
-                    return { ...s, parsed };
-                });
-                hostResults[i] = { host_id: h.id, host_name: rh.host_name, env: res.env, error: res.error, scripts };
-                rh.env = res.env;
-                rh.error = res.error;
-                rh.exports = res.exports;
-                rh.scripts = scripts.map(s => ({
-                    file: s.file, title: s.title, timeout_sec: s.timeout_sec, exit_code: s.exit_code, timed_out: s.timed_out, stopped: s.stopped, sudo: s.sudo,
-                    error: s.error, duration_ms: s.duration_ms, stdout_chars: (s.stdout || '').length, stdout_truncated: s.stdout_truncated,
-                    stderr_chars: (s.stderr || '').length, markers: s.parsed.markers, parse_errors: s.parsed.parseErrors.slice(0, 50)
-                }));
-                if (m.mode === 'check') {
-                    const hc = out.collectHostChecks(m, scripts);
-                    hostChecks[h.id] = hc;
-                    rh.checks = hc.checks.map(c => [c.id, c.status, c.value, c.unit, c.threshold, c.detail, c.missing ? 1 : 0, c.undeclared ? 1 : 0]);
-                    rh.check_status = res.error ? 'unknown' : hc.status;
-                    rh.problems = hc.problems.slice(0, 50);
-                    rh.facts = scripts.flatMap(s => s.parsed.facts).slice(0, 200);
-                }
-                rh.status = res.stopped ? 'stopped' : res.error ? 'failed' : 'done';
-                await this._saveRun(run);
-                this._emit('host', { runId: run.id, index: i, host: rh });
-            }
-        };
-        await Promise.all(Array.from({ length: concurrency }, worker));
+        await pool(hosts, concurrency, async (host, i) => {
+            const hr = run.hosts[i];
+            hr.status = 'running';
+            this._emit('host', { runId: run.id, host_id: hr.host_id, status: 'running' });
 
-        run.status = signal.aborted ? 'stopped' : 'collected';
-        run.collected_at = new Date().toISOString();
-        await this._saveRun(run);
-        this._emit('collected', { runId: run.id });
+            const res = await this.runner.runHost({
+                host,
+                skill,
+                runId: run.id,
+                signal,
+                onEvent: ev => this._emit('host_progress', { runId: run.id, host_id: hr.host_id, index: i, event: ev })
+            });
 
-        if (run.ai_enabled && !signal.aborted) {
-            await this._analyze(run, pack, hostResults.filter(Boolean), hostChecks);
-        } else {
+            const hdir = this._hostDir(run.id, hr.host_id);
+            const sr = res.script;
+            const parsed = out.parseScriptOutput(sr.stdout);
+            this._writeText(path.join(hdir, 'stdout.txt'), sr.stdout);
+            if (sr.stderr) this._writeText(path.join(hdir, 'stderr.txt'), sr.stderr);
+
+            hr.env = res.env;
+            hr.error = res.error || '';
+            hr.status = res.stopped ? 'stopped' : res.error ? 'failed' : 'done';
+            hr.script = {
+                timeout_sec: sr.timeout_sec,
+                sudo: sr.sudo,
+                exit_code: sr.exit_code,
+                timed_out: sr.timed_out,
+                stopped: sr.stopped,
+                error: sr.error,
+                duration_ms: sr.duration_ms,
+                stdout_chars: sr.stdout.length,
+                stdout_truncated: sr.stdout_truncated,
+                markers: parsed.markers
+            };
+            hostResults[i] = {
+                host_id: hr.host_id,
+                host_name: hr.host_name,
+                env: res.env,
+                error: res.error,
+                script: { ...sr, parsed }
+            };
+            await this._saveRun(run);
+            this._emit('host', { runId: run.id, host_id: hr.host_id, status: hr.status });
+        });
+
+        if (signal.aborted) {
+            run.status = 'stopped';
             run.ai.status = run.ai_enabled ? 'skipped' : 'disabled';
+            run.finished_at = new Date().toISOString();
+            await this._saveRun(run);
+            this._emit('run_done', { runId: run.id, status: run.status });
+            return;
         }
-        run.status = signal.aborted ? 'stopped' : 'done';
+
+        run.status = 'collected';
+        await this._saveRun(run);
+
+        if (run.ai_enabled) {
+            await this._runAnalysis(run, hostResults, skill);
+        }
+
+        run.status = 'done';
         run.finished_at = new Date().toISOString();
         await this._saveRun(run);
-        await this._updateLastRun(pack.id, run);
+        await this._updateLastRun(run);
+        this.applyRetention();
         this._emit('run_done', { runId: run.id, status: run.status });
-        try { this.applyRetention(); } catch (e) { console.warn('[skillpack] 清理运行记录失败:', e.message); }
     }
 
-    async _updateLastRun(skillId, run) {
-        const p = this._findPack(skillId);
-        if (!p) return;
-        const summary = { hosts: run.hosts.length, failed: run.hosts.filter(h => h.status === 'failed').length };
-        if (run.mode === 'check') {
-            summary.fail = run.hosts.filter(h => h.check_status === 'fail').length;
-            summary.warn = run.hosts.filter(h => h.check_status === 'warn').length;
-        } else {
-            summary.critical = run.hosts.filter(h => h.severity === 'critical').length;
-            summary.warning = run.hosts.filter(h => h.severity === 'warning').length;
-        }
-        if (run.trigger !== 'trial') {
-            p.last_run = { id: run.id, at: run.finished_at, status: run.status, summary };
-            await this._upsertPack(p);
-        }
-    }
-
-    _loadHostResults(run) {
-        return run.hosts.map(rh => ({
-            host_id: rh.host_id, host_name: rh.host_name, env: rh.env, error: rh.error,
-            scripts: (rh.scripts || []).map((s, si) => ({
-                ...s,
-                stdout: this._readFile(run.id, `${safeName(String(rh.host_id))}/${si + 1}.stdout`) || '',
-                stderr: this._readFile(run.id, `${safeName(String(rh.host_id))}/${si + 1}.stderr`) || ''
-            }))
-        }));
-    }
-
-    _hostChecksFromRun(run) {
-        const res = {};
-        for (const rh of run.hosts) {
-            if (!rh.checks) continue;
-            res[rh.host_id] = {
-                status: rh.check_status,
-                checks: rh.checks.map(([id, status, value, unit, threshold, detail]) => {
-                    const def = (this._manifestForRun(run).checks || []).find(c => c.id === id) || {};
-                    return { id, name: def.name || id, status, value, unit, threshold, detail };
-                })
-            };
-        }
-        return res;
-    }
-
-    _manifestForRun(run) {
-        if (run._manifest) return run._manifest;
-        const files = this._loadSnapshot(run.snapshot_hash);
-        const v = files ? validateFiles(files, { syntaxCheck: false }) : null;
-        Object.defineProperty(run, '_manifest', { value: v && v.manifest, enumerable: false, configurable: true });
-        return run._manifest;
-    }
-
-    async _analyze(run, pack, hostResults, hostChecks, { promptOverride, filesOverride } = {}) {
-        const files = filesOverride || pack.files;
-        const v = filesOverride ? validateFiles(files, { syntaxCheck: false }) : { manifest: pack.manifest };
-        const m = v.manifest;
-        const promptMd = promptOverride !== undefined ? promptOverride : files[m.ai.prompt];
-        const aliasData = this._readFile(run.id, 'ip_alias.json', true);
-        const aliasMap = new out.IpAliasMap(aliasData);
+    async _runAnalysis(run, hostResults, skill, { note } = {}) {
         run.ai.status = 'running';
         await this._saveRun(run);
-        this._emit('ai_start', { runId: run.id });
-        let analyses = [];
+        this._emit('ai', { runId: run.id, status: 'running' });
+
+        const aliasPath = path.join(this._runDir(run.id), 'ip_alias.json');
+        const aliasMap = new out.IpAliasMap(this._readJson(aliasPath));
+        const gen = (run.ai.analyses.reduce((m, a) => Math.max(m, a.generation || 1), 0)) + 1;
+        const effectiveNote = note !== undefined ? String(note).trim() : (run.note || '');
+
         try {
-            const params = run.params;
-            if (m.mode === 'report') {
-                analyses = await analyzeReport({ aiService: this.d.aiService, manifest: m, promptMd, params, hostResults, scope: run.multi_host, aliasMap });
-            } else {
-                analyses = await analyzeChecks({ aiService: this.d.aiService, manifest: m, promptMd, params, hostResults, hostChecks, aliasMap });
+            const analyses = await analyzeReport({
+                aiService: this.d.aiService,
+                skill,
+                note: effectiveNote,
+                hostResults,
+                scope: run.multi_host,
+                aliasMap
+            });
+            this._writeJson(aliasPath, aliasMap.toJSON());
+
+            for (const a of analyses) {
+                const file = a.scope === 'merged'
+                    ? path.join(this._runDir(run.id), `ai_${a.id}.md`)
+                    : path.join(this._hostDir(run.id, a.host_id), `ai_${a.id}.md`);
+                this._writeText(file, a.content);
+                this._writeJson(file + '.meta.json', { messages: a.messages, chat: [] });
+
+                run.ai.analyses.push({
+                    id: a.id,
+                    generation: gen,
+                    scope: a.scope,
+                    host_id: a.host_id || null,
+                    host_name: a.host_name || null,
+                    status: a.status,
+                    error: a.error || '',
+                    severity: a.severity || '',
+                    severities: a.severities || null,
+                    usage: a.usage || null,
+                    log_id: a.log_id || null,
+                    input_truncated: !!a.input_truncated,
+                    note: effectiveNote,
+                    file: path.relative(this._runDir(run.id), file),
+                    created_at: a.created_at
+                });
+
+                if (a.scope === 'merged' && a.severities) {
+                    for (const h of run.hosts) if (a.severities[h.host_name]) h.severity = a.severities[h.host_name];
+                } else if (a.host_id && a.severity) {
+                    const h = run.hosts.find(x => x.host_id === a.host_id);
+                    if (h) h.severity = a.severity;
+                }
             }
+
+            const okN = analyses.filter(a => a.status === 'success').length;
+            run.ai.status = !analyses.length ? 'skipped' : okN === analyses.length ? 'done' : okN > 0 ? 'partial' : 'failed';
+            run.ai.error = analyses.find(a => a.error)?.error || '';
         } catch (e) {
             run.ai.status = 'failed';
             run.ai.error = e.message;
-            await this._saveRun(run);
-            this._emit('ai_done', { runId: run.id, status: 'failed', error: e.message });
-            return;
         }
-        this._writeFile(run.id, 'ip_alias.json', aliasMap.toJSON());
-        const prompt_hash = contentHash({ p: promptMd || '' });
-        const metas = [];
-        for (const a of analyses) {
-            this._writeFile(run.id, `ai/${a.id}.json`, {
-                messages: a.messages,
-                content: a.content,
-                data: a.data || null,
-                chat: []
-            });
-            metas.push({
-                id: a.id, kind: a.kind, scope: a.scope, host_id: a.host_id, host_name: a.host_name, host_names: a.host_names,
-                status: a.status, error: a.error || '', severity: a.severity, severities: a.severities,
-                usage: a.usage, input_truncated: !!a.input_truncated, prompt_hash, created_at: a.created_at,
-                generation: (run.ai.analyses.filter(x => x.scope === a.scope && x.host_id === a.host_id).length) + 1
-            });
-        }
-        run.ai.analyses.push(...metas);
-        // 严重级别回填到主机
-        if (m.mode === 'report') {
-            for (const rh of run.hosts) {
-                const latest = [...run.ai.analyses].reverse().find(x => x.status === 'success' && (x.host_id === rh.host_id || x.scope === 'merged'));
-                if (!latest) continue;
-                rh.severity = latest.scope === 'merged' ? ((latest.severities || {})[rh.host_name] || 'unknown') : latest.severity;
-            }
-        }
-        const ok = metas.filter(x => x.status === 'success').length;
-        run.ai.status = !metas.length ? 'skipped' : ok === metas.length ? 'done' : ok ? 'partial' : 'failed';
-        run.ai.error = metas.filter(x => x.error).map(x => x.error).slice(0, 3).join('；');
         await this._saveRun(run);
-        this._emit('ai_done', { runId: run.id, status: run.ai.status });
+        this._emit('ai', { runId: run.id, status: run.ai.status });
     }
 
-    /** 用已保存的原始输出重新分析；useCurrent=true 时使用技能当前版本的提示词 */
-    async reanalyze(runId, { useCurrent = false } = {}) {
-        const run = this._findRun(runId);
-        if (!run) throw new Error('运行记录不存在');
-        if (run.files_purged) throw new Error('该运行的原始输出已按保留策略清理，无法重新分析');
-        if (run.ai && run.ai.status === 'running') throw new Error('正在分析中');
-        const snapshot = this._loadSnapshot(run.snapshot_hash);
-        if (!snapshot) throw new Error('找不到运行时的技能快照');
-        const pack = this._findPack(run.skill_id);
-        const snapV = validateFiles(snapshot, { syntaxCheck: false });
-        const packForRun = { id: run.skill_id, files: snapshot, manifest: snapV.manifest };
-        let promptOverride;
-        if (useCurrent && pack) promptOverride = pack.files[pack.manifest.ai.prompt];
-        const hostResults = this._loadHostResults(run);
-        const hostChecks = this._hostChecksFromRun(run);
-        this._analyze(run, packForRun, hostResults, hostChecks, { promptOverride }).catch(e => console.error('[skillpack] 重新分析失败:', e));
-        return true;
+    async _updateLastRun(run) {
+        if (run.trigger === 'trial') return;
+        const p = this._findPack(run.skill_id);
+        if (!p) return;
+        const summary = {
+            hosts: run.hosts.length,
+            failed: run.hosts.filter(h => h.status === 'failed').length,
+            critical: run.hosts.filter(h => h.severity === 'critical').length,
+            warning: run.hosts.filter(h => h.severity === 'warning').length
+        };
+        p.last_run = { id: run.id, at: run.finished_at || run.created_at, status: run.status, summary };
+        await this._upsertPack(p);
     }
 
-    getRun(runId, { withOutputs = true } = {}) {
+    async reanalyze(runId, { useLatestPrompt = true, note } = {}) {
         const run = this._findRun(runId);
         if (!run) throw new Error('运行记录不存在');
-        const m = this._manifestForRun(run);
-        const res = JSON.parse(JSON.stringify(run));
-        res.manifest = m;
-        res.alias = this._readFile(run.id, 'ip_alias.json', true);
-        if (withOutputs && !run.files_purged) {
-            const hr = this._loadHostResults(run);
-            res.hosts.forEach((h, i) => {
-                h.scripts.forEach((s, si) => {
-                    s.stdout = hr[i].scripts[si].stdout;
-                    s.stderr = hr[i].scripts[si].stderr;
-                    const parsed = out.parseScriptOutput(s.stdout);
-                    s.sections = parsed.sections.map(x => ({ title: x.title, text: x.text, crit: x.crit, warn: x.warn }));
-                });
-            });
+        if (run.files_purged) throw new Error('该次运行的原始输出已被清理，无法重新分析');
+
+        const cur = this._findPack(run.skill_id);
+        const snap = run.skill_snapshot || {};
+        const skill = {
+            id: run.skill_id,
+            name: (cur && cur.name) || snap.name || run.skill_name,
+            description: (cur && cur.description) || snap.description || '',
+            prompt: useLatestPrompt && cur ? cur.prompt : (snap.prompt || (cur ? cur.prompt : ''))
+        };
+
+        const hostResults = run.hosts.map(h => {
+            const sr = this._loadHostScriptOutput(run, h);
+            return { host_id: h.host_id, host_name: h.host_name, env: h.env, error: h.error, script: sr };
+        });
+
+        run.ai_enabled = true;
+        if (note !== undefined) run.note = String(note).trim();
+        await this._runAnalysis(run, hostResults, skill, { note });
+        await this._updateLastRun(run);
+        return this.getRun(runId);
+    }
+
+    /** 读取单台主机的落盘输出（兼容旧版多脚本运行记录） */
+    _loadHostScriptOutput(run, h) {
+        const hdir = this._hostDir(run.id, h.host_id);
+        if (h.script) {
+            const stdout = this._readText(path.join(hdir, 'stdout.txt'));
+            const stderr = this._readText(path.join(hdir, 'stderr.txt'));
+            return { ...h.script, stdout, stderr, parsed: out.parseScriptOutput(stdout) };
         }
-        for (const a of res.ai.analyses) {
-            const f = this._readFile(run.id, `ai/${a.id}.json`, true);
-            if (f) {
-                a.content = f.content;
-                a.data = f.data;
-                a.chat = f.chat || [];
-                a.input_preview = (f.messages || []).map(x => `【${x.role}】\n${x.content}`).join('\n\n');
+        // 兼容旧版多脚本记录
+        if (Array.isArray(h.scripts) && h.scripts.length) {
+            const outs = [];
+            const errs = [];
+            let duration = 0;
+            let exitCode = 0;
+            let timedOut = false;
+            for (const s of h.scripts) {
+                const base = safeName(String(s.file || '').replace(/^scripts\//, '').replace(/\.sh$/, ''));
+                const so = this._readText(path.join(hdir, `${base}.stdout`));
+                const se = this._readText(path.join(hdir, `${base}.stderr`));
+                if (so) outs.push(so);
+                if (se) errs.push(se);
+                duration += s.duration_ms || 0;
+                if (s.timed_out) timedOut = true;
+                if (s.exit_code && s.exit_code > exitCode) exitCode = s.exit_code;
             }
+            const stdout = outs.join('\n\n');
+            const stderr = errs.join('\n');
+            return {
+                timeout_sec: 120,
+                sudo: false,
+                exit_code: exitCode,
+                timed_out: timedOut,
+                error: h.error || '',
+                duration_ms: duration,
+                stdout,
+                stderr,
+                stdout_chars: stdout.length,
+                parsed: out.parseScriptOutput(stdout)
+            };
         }
-        return res;
+        return { exit_code: null, stdout: '', stderr: '', parsed: out.parseScriptOutput('') };
     }
 
-    listRuns({ skillId, limit = 50 } = {}) {
+    async chat(runId, analysisId, question) {
+        const q = String(question || '').trim();
+        if (!q) throw new Error('请输入问题');
+        const run = this._findRun(runId);
+        if (!run) throw new Error('运行记录不存在');
+        const a = (run.ai && run.ai.analyses || []).find(x => x.id === analysisId);
+        if (!a) throw new Error('分析记录不存在');
+        const file = path.join(this._runDir(run.id), a.file);
+        const meta = this._readJson(file + '.meta.json') || { messages: [], chat: [] };
+        if (meta.chat.length >= MAX_CHAT_ROUNDS * 2) throw new Error(`单次报告最多追问 ${MAX_CHAT_ROUNDS} 轮`);
+
+        const aliasMap = new out.IpAliasMap(this._readJson(path.join(this._runDir(run.id), 'ip_alias.json')));
+        const reply = this._readText(file);
+        const messages = [
+            ...meta.messages,
+            { role: 'assistant', content: reply },
+            ...meta.chat,
+            { role: 'user', content: q }
+        ];
+        const res = await this.d.aiService.chat(messages, { timeout: ANALYSIS_TIMEOUT_MS, purpose: 'skill_analysis', scriptName: `${run.skill_name}（追问）` });
+        const answer = aliasMap.restore(res.content);
+        meta.chat.push({ role: 'user', content: q, at: new Date().toISOString() }, { role: 'assistant', content: answer, at: new Date().toISOString(), usage: res.usage || null });
+        this._writeJson(file + '.meta.json', meta);
+        return { answer, usage: res.usage || null, chat: meta.chat };
+    }
+
+    // ------------------------------------------------------------------
+    // 查询、清理
+    // ------------------------------------------------------------------
+    listRuns({ skillId, limit = 100 } = {}) {
         return this._runs()
             .filter(r => !skillId || r.skill_id === skillId)
-            .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+            .sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''))
             .slice(0, limit)
             .map(r => ({
-                id: r.id, skill_id: r.skill_id, skill_name: r.skill_name, skill_version: r.skill_version, mode: r.mode,
-                status: r.status, trigger: r.trigger, keep: r.keep, created_at: r.created_at, finished_at: r.finished_at,
-                hosts: r.hosts.length, failed: r.hosts.filter(h => h.status === 'failed').length,
-                fail: r.hosts.filter(h => h.check_status === 'fail').length, warn: r.hosts.filter(h => h.check_status === 'warn').length,
-                critical: r.hosts.filter(h => h.severity === 'critical').length, warning: r.hosts.filter(h => h.severity === 'warning').length,
-                ai_status: r.ai && r.ai.status, files_purged: !!r.files_purged
+                id: r.id,
+                skill_id: r.skill_id,
+                skill_name: r.skill_name,
+                note: r.note || '',
+                trigger: r.trigger,
+                status: r.status,
+                ai_status: r.ai && r.ai.status,
+                hosts: (r.hosts || []).length,
+                failed: (r.hosts || []).filter(h => h.status === 'failed').length,
+                critical: (r.hosts || []).filter(h => h.severity === 'critical').length,
+                warning: (r.hosts || []).filter(h => h.severity === 'warning').length,
+                keep: !!r.keep,
+                files_purged: !!r.files_purged,
+                created_at: r.created_at,
+                finished_at: r.finished_at
             }));
     }
 
-    /** 检查模式对比：与指定运行（默认同技能上一次非试运行的运行）逐项对比 */
-    compareRuns(runId, baseRunId) {
+    getRun(runId) {
         const run = this._findRun(runId);
-        if (!run || run.mode !== 'check') throw new Error('只有检查模式的运行可以对比');
-        let base = baseRunId ? this._findRun(baseRunId) : null;
-        if (!baseRunId) {
-            base = this._runs()
-                .filter(r => r.skill_id === run.skill_id && r.id !== run.id && r.mode === 'check' && r.trigger !== 'trial' && String(r.created_at) < String(run.created_at) && r.status !== 'running')
-                .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0] || null;
-        }
-        if (!base) return { base: null, items: [] };
-        const index = r => {
-            const map = new Map();
-            for (const h of r.hosts) for (const c of h.checks || []) map.set(`${h.host_id}|${c[0]}`, { status: c[1], value: c[2] });
-            return map;
+        if (!run) throw new Error('运行记录不存在');
+        const hosts = run.hosts.map(h => {
+            if (run.files_purged) return { ...h, script: h.script || null };
+            const sr = this._loadHostScriptOutput(run, h);
+            return {
+                ...h,
+                script: {
+                    ...sr,
+                    sections: sr.parsed.sections,
+                    markers: sr.parsed.markers,
+                    parsed: undefined
+                }
+            };
+        });
+        const analyses = (run.ai && run.ai.analyses || []).map(a => {
+            const file = path.join(this._runDir(run.id), a.file);
+            const content = run.files_purged ? '' : this._readText(file);
+            const meta = run.files_purged ? null : this._readJson(file + '.meta.json');
+            return {
+                ...a,
+                content,
+                chat: (meta && meta.chat) || [],
+                input_preview: meta && meta.messages && meta.messages[1] ? meta.messages[1].content : ''
+            };
+        });
+        return {
+            ...run,
+            hosts,
+            ai: { ...(run.ai || {}), analyses }
         };
-        const now = index(run);
-        const before = index(base);
-        const bad = s => s === 'warn' || s === 'fail';
-        const items = [];
-        for (const [key, cur] of now) {
-            const prev = before.get(key);
-            const [host_id, check_id] = key.split('|');
-            let change = 'same';
-            if (!prev) change = bad(cur.status) ? 'new_abnormal' : 'new';
-            else if (bad(cur.status) && !bad(prev.status)) change = 'new_abnormal';
-            else if (!bad(cur.status) && bad(prev.status)) change = 'recovered';
-            else if (bad(cur.status) && bad(prev.status)) change = cur.status !== prev.status ? 'changed' : 'persistent';
-            items.push({ host_id, check_id, change, status: cur.status, prev_status: prev ? prev.status : null, value: cur.value, prev_value: prev ? prev.value : null });
-        }
-        return { base: { id: base.id, created_at: base.created_at, skill_version: base.skill_version }, items };
     }
 
     async setRunKeep(runId, keep) {
@@ -908,90 +824,58 @@ class SkillPackService {
     }
 
     async deleteRun(runId) {
-        if (this.active.has(runId)) throw new Error('运行中的记录不能删除');
+        this.stopRun(runId);
+        try { fs.rmSync(this._runDir(runId), { recursive: true, force: true }); } catch (e) { /* 忽略 */ }
         await this.d.db.setTable(T_RUNS, this._runs().filter(r => r.id !== runId));
-        fs.rmSync(this._runDir(runId), { recursive: true, force: true });
         return true;
     }
 
-    // ---- 追问 ----
-    async chat(runId, analysisId, question) {
-        const run = this._findRun(runId);
-        if (!run) throw new Error('运行记录不存在');
-        const meta = run.ai.analyses.find(a => a.id === analysisId);
-        if (!meta || meta.status !== 'success') throw new Error('只能对成功的分析结果追问');
-        const f = this._readFile(run.id, `ai/${analysisId}.json`, true);
-        if (!f) throw new Error('分析记录文件不存在');
-        const q = String(question || '').trim().slice(0, 4000);
-        if (!q) throw new Error('请输入问题');
-        f.chat = f.chat || [];
-        if (f.chat.length / 2 >= MAX_CHAT_ROUNDS) throw new Error(`最多追问 ${MAX_CHAT_ROUNDS} 轮`);
-        const aliasMap = new out.IpAliasMap(this._readFile(run.id, 'ip_alias.json', true));
-        // 回复中的真实 IP 重新替换为别名，保持与输入一致
-        const toAlias = t => {
-            let s = String(t || '');
-            for (const [ip, a] of aliasMap.forward) s = s.split(ip).join(a);
-            return s;
-        };
-        const messages = [...f.messages, { role: 'assistant', content: toAlias(f.content).slice(0, 20000) }];
-        for (const t of f.chat) messages.push({ role: t.role, content: t.role === 'assistant' ? toAlias(t.content).slice(0, 20000) : t.content });
-        messages.push({ role: 'user', content: out.redactForAi(q, { mode: 'alias', aliasMap }) });
-        const res = await this.d.aiService.chat(messages, { timeout: 240000, purpose: 'skill_analysis', scriptName: run.skill_name });
-        const answer = aliasMap.restore(res.content);
-        f.chat.push({ role: 'user', content: q, at: new Date().toISOString() }, { role: 'assistant', content: answer, at: new Date().toISOString() });
-        this._writeFile(run.id, `ai/${analysisId}.json`, f);
-        return { answer, chat: f.chat };
+    _dirSize(dir) {
+        let sum = 0;
+        if (!fs.existsSync(dir)) return 0;
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            const p = path.join(dir, ent.name);
+            if (ent.isDirectory()) sum += this._dirSize(p);
+            else try { sum += fs.statSync(p).size; } catch (e) { /* 忽略 */ }
+        }
+        return sum;
     }
 
-    // ------------------------------------------------------------------
-    // 保留策略
-    // ------------------------------------------------------------------
-    applyRetention(now = Date.now()) {
+    applyRetention() {
         const runs = this._runs();
+        let changed = false;
         const bySkill = new Map();
         for (const r of runs) {
             if (!bySkill.has(r.skill_id)) bySkill.set(r.skill_id, []);
             bySkill.get(r.skill_id).push(r);
         }
-        let changed = false;
-        const purge = r => {
-            if (r.files_purged || r.keep || this.active.has(r.id)) return;
-            fs.rmSync(this._runDir(r.id), { recursive: true, force: true });
+        const purgeFiles = (r) => {
+            if (r.files_purged) return;
+            try { fs.rmSync(this._runDir(r.id), { recursive: true, force: true }); } catch (e) { /* 忽略 */ }
             r.files_purged = true;
             changed = true;
         };
         for (const list of bySkill.values()) {
-            list.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-            list.filter(r => !r.keep).slice(RETENTION.runsWithFiles).forEach(purge);
-        }
-        // 总大小上限
-        const sizeOf = dir => {
-            let n = 0;
-            if (!fs.existsSync(dir)) return 0;
-            for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
-                const p = path.join(dir, e.name);
-                n += e.isDirectory() ? sizeOf(p) : fs.statSync(p).size;
+            list.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+            let kept = 0;
+            for (const r of list) {
+                if (r.keep || r.status === 'running') continue;
+                kept++;
+                if (kept > RETENTION.runsWithFiles) purgeFiles(r);
             }
-            return n;
-        };
-        const withFiles = runs.filter(r => !r.files_purged).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-        let total = withFiles.reduce((n, r) => n + sizeOf(this._runDir(r.id)), 0);
-        for (const r of withFiles) {
-            if (total <= RETENTION.maxBytes) break;
-            if (r.keep || this.active.has(r.id)) continue;
-            total -= sizeOf(this._runDir(r.id));
-            purge(r);
         }
-        // 检查项结果保留 180 天；报告模式运行记录清理原始输出后同样在 180 天后删除
-        const cutoff = new Date(now - RETENTION.checkDays * 86400000).toISOString();
-        const kept = runs.filter(r => r.keep || String(r.created_at) >= cutoff || this.active.has(r.id));
-        if (kept.length !== runs.length) {
-            for (const r of runs) if (!kept.includes(r)) fs.rmSync(this._runDir(r.id), { recursive: true, force: true });
-            changed = true;
+        if (this.d.dataDir && fs.existsSync(this.d.dataDir)) {
+            const withFiles = runs.filter(r => !r.keep && !r.files_purged && r.status !== 'running')
+                .sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+            let total = this._dirSize(this.d.dataDir);
+            for (const r of withFiles) {
+                if (total <= RETENTION.maxBytes) break;
+                total -= this._dirSize(this._runDir(r.id));
+                purgeFiles(r);
+            }
         }
-        if (changed) this.d.db.setTable(T_RUNS, kept);
-        return { runs: kept.length };
+        if (changed) this.d.db.setTable(T_RUNS, runs);
     }
 }
 
-module.exports = { SkillPackService, contentHash, RETENTION };
+module.exports = { SkillPackService, skillHash };

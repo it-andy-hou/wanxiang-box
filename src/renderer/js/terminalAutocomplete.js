@@ -93,6 +93,11 @@
             this.map.clear();
         }
 
+        /** 按最近使用时间从新到旧（命令输入框 ↑ 浏览用） */
+        recent(limit = 1000) {
+            return Array.from(this.map.values()).sort((a, b) => (b.t || 0) - (a.t || 0)).slice(0, limit).map(e => e.c);
+        }
+
         /**
          * 查询候选：前缀匹配优先，其次包含匹配；同类按得分排序。
          * 与输入完全相同的命令不作为候选。
@@ -233,6 +238,13 @@
                 }
             }
             return text;
+        }
+
+        /** 命令行上已输入但未执行的内容（命令输入框发送前检查用）；没有或无法判断时返回空串 */
+        currentInput() {
+            if (!this.typed || !this._isNormalBuffer()) return '';
+            const text = this._readInput({ toCursor: false });
+            return text ? text.trim() : '';
         }
 
         /** 光标后（同一行）是否还有内容：有则说明用户在行中间编辑，不弹候选 */

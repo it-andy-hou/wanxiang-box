@@ -348,6 +348,12 @@
     background: var(--surface-hover);
 }
 
+/* 键盘/鼠标当前选中项，回车连接 */
+.terminal-picker-item.active {
+    background: var(--surface-active);
+    box-shadow: inset 2px 0 0 var(--primary);
+}
+
 .terminal-picker-icon {
     color: var(--primary);
     display: inline-flex;
@@ -675,6 +681,101 @@
 .terminal-qb-empty {
     color: #64748b;
     white-space: nowrap;
+}
+
+/* ---------- 按键栏（复用快捷命令栏样式） ---------- */
+.terminal-kb-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 0 8px;
+}
+
+.terminal-kb-label {
+    font-family: var(--font-mono);
+}
+
+.terminal-kb-hint {
+    color: #94a3b8;
+    font-size: 11px;
+}
+
+/* 快捷命令搜索面板 */
+.terminal-qp-list {
+    max-height: 360px;
+    margin-top: 8px;
+    overflow-y: auto;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--rounded-md);
+}
+
+.terminal-qp-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    cursor: pointer;
+    border-bottom: 1px solid var(--border-subtle);
+}
+
+.terminal-qp-item:last-child {
+    border-bottom: none;
+}
+
+.terminal-qp-item.active {
+    background: var(--surface-active);
+    box-shadow: inset 2px 0 0 var(--primary);
+}
+
+.terminal-qp-group {
+    flex-shrink: 0;
+    padding: 0 6px;
+    border-radius: var(--rounded-xs);
+    background: var(--surface-hover);
+    color: var(--text-muted);
+    font-size: 11px;
+}
+
+.terminal-qp-name {
+    flex-shrink: 0;
+    color: var(--text-heading);
+    font-size: 13px;
+}
+
+.terminal-qp-content {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+}
+
+.terminal-qp-empty {
+    padding: 16px;
+    text-align: center;
+    color: var(--text-muted);
+}
+
+/* 参数填写对话框 */
+.terminal-qparam {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.terminal-qparam-preview {
+    padding: 8px 10px;
+    border-radius: var(--rounded-sm);
+    background: #1b1d21;
+    color: #dcdfe4;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-all;
+    max-height: 160px;
+    overflow-y: auto;
 }
 
 /* ---------- 自动补全候选框 ---------- */
@@ -1755,4 +1856,318 @@ body.tai-resizing .terminal-view {
 
 .terminal-upload-hostlist > .terminal-upload-hint {
     padding: 8px;
+}
+
+/* ---------- 命令输入框（见需求文档第 16 节） ---------- */
+.terminal-cmdinput {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 4px 6px 6px;
+    background: #111827;
+    border-top: 1px solid #1f2937;
+    flex-shrink: 0;
+    font-size: 12px;
+}
+
+.terminal-ci-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 24px;
+    color: #94a3b8;
+    white-space: nowrap;
+}
+
+.terminal-ci-btn {
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid transparent;
+    border-radius: var(--rounded-xs);
+    background: none;
+    color: #cbd5e1;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.terminal-ci-btn:hover {
+    background: #1e293b;
+    border-color: #334155;
+    color: #f8fafc;
+}
+
+.terminal-ci-sep {
+    width: 1px;
+    height: 14px;
+    background: #334155;
+}
+
+.terminal-ci-label {
+    margin: 0;
+    color: #94a3b8;
+}
+
+.terminal-ci-target {
+    height: 22px;
+    padding: 0 4px;
+    border: 1px solid #334155;
+    border-radius: var(--rounded-xs);
+    background: #0f172a;
+    color: #e2e8f0;
+    font-size: 12px;
+    outline: none;
+}
+
+.terminal-ci-target:focus {
+    border-color: var(--primary);
+}
+
+.terminal-ci-badge {
+    height: 20px;
+    padding: 0 8px;
+    border: 1px solid rgba(74, 222, 128, 0.35);
+    border-radius: 10px;
+    background: rgba(74, 222, 128, 0.12);
+    color: #4ade80;
+    font-size: 12px;
+    cursor: default;
+}
+
+.terminal-ci-badge.is-clickable {
+    cursor: pointer;
+}
+
+.terminal-ci-badge.is-empty {
+    border-color: #334155;
+    background: none;
+    color: #64748b;
+}
+
+.terminal-cmdinput.is-broadcast .terminal-ci-badge:not(.is-empty) {
+    border-color: rgba(251, 146, 60, 0.5);
+    background: rgba(251, 146, 60, 0.15);
+    color: #fb923c;
+}
+
+.terminal-ci-spacer {
+    flex: 1;
+}
+
+.terminal-ci-progress {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    color: #facc15;
+}
+
+.terminal-ci-hint {
+    color: #64748b;
+}
+
+.terminal-ci-text {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border: 1px solid #334155;
+    border-radius: var(--rounded-xs);
+    background: var(--term-bg);
+    color: #dcdfe4;
+    font-family: 'Maple Mono NL CN', 'JetBrains Mono Variable', 'Noto Sans SC Variable', Consolas, monospace;
+    font-size: 13px;
+    line-height: 18px;
+    resize: none;
+    outline: none;
+    overflow-y: hidden;
+}
+
+.terminal-ci-text::placeholder {
+    color: #64748b;
+}
+
+.terminal-ci-text:focus {
+    border-color: var(--primary);
+}
+
+/* 广播状态：边框醒目 */
+.terminal-cmdinput.is-broadcast .terminal-ci-text {
+    border-color: #fb923c;
+    box-shadow: 0 0 0 1px rgba(251, 146, 60, 0.35);
+}
+
+.terminal-ci-issues {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-family: var(--font-mono);
+    line-height: 1.5;
+}
+
+.terminal-ci-issue {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.terminal-ci-issue.level-high { color: #f87171; }
+.terminal-ci-issue.level-error { color: #fb923c; }
+.terminal-ci-issue.level-medium { color: #facc15; }
+.terminal-ci-issue.level-warn { color: #94a3b8; }
+.terminal-ci-issue.level-more { color: #64748b; }
+
+.terminal-ci-issue.level-high::before,
+.terminal-ci-issue.level-error::before,
+.terminal-ci-issue.level-medium::before { content: '⚠ '; }
+.terminal-ci-issue.level-warn::before { content: 'ⓘ '; }
+
+/* 选择会话弹层（向上弹出） */
+.terminal-ci-picker {
+    position: absolute;
+    left: 6px;
+    bottom: calc(100% - 2px);
+    width: 360px;
+    max-width: calc(100% - 12px);
+    padding: 6px;
+    background: #1e293b;
+    border: 1px solid #334155;
+    border-radius: var(--rounded-sm);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+    z-index: 30;
+    color: #e2e8f0;
+}
+
+.terminal-ci-picker-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 4px 6px;
+    color: #94a3b8;
+}
+
+.terminal-ci-picker-head span {
+    flex: 1;
+}
+
+.terminal-ci-picker-head button {
+    border: none;
+    background: none;
+    color: #93c5fd;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.terminal-ci-picker-list {
+    max-height: 260px;
+    overflow-y: auto;
+}
+
+.terminal-ci-picker-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    padding: 4px;
+    border-radius: var(--rounded-xs);
+    cursor: pointer;
+}
+
+.terminal-ci-picker-item:hover {
+    background: #334155;
+}
+
+.terminal-ci-picker-item .name {
+    white-space: nowrap;
+}
+
+.terminal-ci-picker-item .sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #64748b;
+    font-family: var(--font-mono);
+}
+
+.terminal-ci-picker-item.is-offline .name {
+    color: #64748b;
+}
+
+.terminal-ci-picker-empty {
+    padding: 8px;
+    color: #64748b;
+}
+
+/* 发送确认框 */
+.terminal-ci-confirm-label {
+    margin: var(--space-sm) 0 4px;
+    font-weight: 600;
+    color: var(--text-body);
+}
+
+.terminal-ci-confirm-targets {
+    margin: 0 0 var(--space-sm);
+    padding-left: 18px;
+    max-height: 140px;
+    overflow-y: auto;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-body);
+}
+
+.terminal-ci-confirm-skip {
+    margin-bottom: var(--space-sm);
+    font-size: 12px;
+    color: var(--text-faint);
+}
+
+.terminal-ci-confirm-strong {
+    margin-top: var(--space-sm);
+}
+
+/* 命令输入框：原地折叠与拖动调整高度 */
+.terminal-ci-collapse {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    padding: 0;
+    color: #94a3b8;
+}
+
+.terminal-cmdinput.is-collapsed {
+    padding-bottom: 4px;
+}
+
+.terminal-cmdinput.is-collapsed .terminal-ci-toolbar {
+    cursor: pointer;
+}
+
+.terminal-cmdinput.is-collapsed .terminal-ci-text,
+.terminal-cmdinput.is-collapsed .terminal-ci-issues,
+.terminal-cmdinput.is-collapsed .terminal-ci-resizer {
+    display: none !important;
+}
+
+.terminal-ci-resizer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: -3px;
+    height: 6px;
+    cursor: row-resize;
+    z-index: 2;
+}
+
+.terminal-ci-resizer:hover,
+body.terminal-ci-resizing .terminal-ci-resizer {
+    background: rgba(96, 165, 250, 0.35);
+}
+
+body.terminal-ci-resizing {
+    cursor: row-resize;
+    user-select: none;
+}
+
+body.terminal-ci-resizing .terminal-view {
+    pointer-events: none;
 }

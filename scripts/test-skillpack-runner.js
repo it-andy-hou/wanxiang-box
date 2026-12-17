@@ -1,111 +1,94 @@
-// 技能包执行引擎用例：用本机 sh 模拟 SSH 连接（由 test-skillpack.js 调用）
-// 模拟方式：每次 execCommand 以 detached 方式启动 sh -c（与 sshd 一样成为进程组组长），stdin 原样写入。
-const { spawn } = require('child_process');
+// 单脚本执行引擎（runner.js）单元测试（使用 mock SSH 连接）
+const assert = require('assert');
 const { SkillRunner } = require('../src/main/skillpack/runner');
-const { parseManifest } = require('../src/main/skillpack/manifest');
 
-class LocalConn {
-    constructor() { this.connection = { on() {} }; }
-    async connect() {}
-    execCommand(command, { stdin, onStdout, onStderr } = {}) {
-        return new Promise((resolve, reject) => {
-            const p = spawn('sh', ['-c', command], { detached: true });
-            let stdout = '', stderr = '';
-            p.stdout.on('data', c => { stdout += c; onStdout && onStdout(c); });
-            p.stderr.on('data', c => { stderr += c; onStderr && onStderr(c); });
-            p.on('error', reject);
-            p.on('close', code => resolve({ code, stdout, stderr }));
-            if (stdin != null) p.stdin.end(stdin); else p.stdin.end();
-        });
-    }
-    dispose() {}
+let passed = 0;
+async function test(name, fn) {
+    await fn();
+    passed++;
+    console.log(`  ✓ ${name}`);
 }
 
-const sshService = { buildConnectConfig: () => ({}), parseErrorMessage: e => e.message };
-
-function pack(yamlText, scripts) {
-    const files = { 'prompt.md': 'x\n', ...scripts };
-    const { manifest, issues } = parseManifest(yamlText, files);
-    const errs = issues.filter(i => i.level === 'error');
-    if (errs.length) throw new Error(JSON.stringify(errs));
-    return { manifest, files };
+function makeMockSSH(handler) {
+    return class MockNodeSSH {
+        async connect() { this.connected = true; }
+        dispose() { this.connected = false; }
+        async execCommand(cmd, opts) { return handler(cmd, opts); }
+    };
 }
 
-module.exports = async function ({ testAsync, assert }) {
-    const runner = new SkillRunner({ sshService, NodeSSH: LocalConn });
+const sshService = { buildConnectConfig: h => h };
 
-    await testAsync('执行：参数、WX 变量、##EXPORT 传值、口令脱敏、缺失命令探测', async () => {
-        const { manifest, files } = pack(`id: run-test
-name: 执行测试
-mode: report
-applies_to: { os: [linux], commands: [sh, definitely-not-a-cmd-xyz] }
-params:
-  - { key: KW, label: 关键字, type: string }
-  - { key: PW, label: 口令, type: secret }
-scripts:
-  - { file: scripts/01.sh, title: 一, timeout_sec: 20 }
-  - { file: scripts/02.sh, title: 二, timeout_sec: 20 }
-`, {
-            'scripts/01.sh': '#!/usr/bin/env bash\necho "KW=[$KW]"\necho "LC=$LC_ALL"\necho "SKILL=$WX_SKILL_ID $WX_SCRIPT_TIMEOUT"\necho "pw=$PW"\necho "##EXPORT key=TARGET_PID value=4321"\n',
-            'scripts/02.sh': '#!/usr/bin/env bash\necho "got=$TARGET_PID"\nexit 3\n'
+(async () => {
+    await test('正常执行单个采集脚本并收集主机环境与输出', async () => {
+        const uploaded = {};
+        const NodeSSH = makeMockSSH(async (cmd, opts) => {
+            if (cmd.includes('PRETTY_NAME')) return { code: 0, stdout: 'os=Ubuntu 22.04\nkernel=5.15\narch=x86_64\nuser=root\nuid=0\nbash=5.1\ncontainer=0\nhas_timeout=1\n', stderr: '' };
+            if (cmd.includes('mkdir -m 700')) return { code: 0, stdout: 'ok\n', stderr: '' };
+            if (cmd.includes('cat >')) { uploaded.script = opts.stdin; return { code: 0, stdout: '', stderr: '' }; }
+            if (cmd.includes('wxskill')) {
+                opts.onStdout && opts.onStdout(Buffer.from('=== 负载 ===\nload 0.5\n'));
+                return { code: 0, stdout: '', stderr: '' };
+            }
+            return { code: 0, stdout: '', stderr: '' };
         });
-        const tricky = `a b "c" '$HOME' \`id\` $(whoami) ; rm -rf /`;
-        const events = [];
-        const r = await runner.runHost({ host: { hostname: 'local' }, manifest, files, values: { KW: tricky, PW: 'S3cretPass' }, runId: 'r1', onEvent: e => events.push(e.type) });
-        assert.strictEqual(r.error, '', r.error);
-        const [s1, s2] = r.scripts;
-        assert.ok(s1.stdout.includes(`KW=[${tricky}]`), s1.stdout);
-        assert.ok(s1.stdout.includes('LC=C'));
-        assert.ok(s1.stdout.includes('SKILL=run-test 20'));
-        assert.ok(s1.stdout.includes('pw=***') && !s1.stdout.includes('S3cretPass'), s1.stdout);
-        assert.strictEqual(s1.exit_code, 0);
-        assert.ok(s2.stdout.includes('got=4321'), s2.stdout);
-        assert.strictEqual(s2.exit_code, 3);
-        assert.deepStrictEqual(r.env.missing_commands, ['definitely-not-a-cmd-xyz']);
-        assert.ok(events.includes('script_start') && events.includes('done'));
+        const runner = new SkillRunner({ sshService, NodeSSH });
+        const res = await runner.runHost({
+            host: { id: '1', hostname: 'web-1' },
+            skill: { script: '#!/usr/bin/env bash\necho ok\n', timeout_sec: 30, sudo: false },
+            runId: 'run_1'
+        });
+        assert.strictEqual(res.error, '');
+        assert.strictEqual(res.env.os, 'Ubuntu 22.04');
+        assert.strictEqual(res.env.is_root, true);
+        assert.ok(uploaded.script.includes('echo ok'));
+        assert.strictEqual(res.script.exit_code, 0);
+        assert.ok(res.script.stdout.includes('load 0.5'));
     });
 
-    await testAsync('执行：超时终止进程组并保留超时前输出', async () => {
-        const { manifest, files } = pack(`id: run-timeout
-name: 超时
-mode: report
-scripts:
-  - { file: scripts/01.sh, title: 慢, timeout_sec: 2 }
-  - { file: scripts/02.sh, title: 后续, timeout_sec: 5 }
-`, {
-            'scripts/01.sh': '#!/usr/bin/env bash\necho before\nsleep 30\necho after\n',
-            'scripts/02.sh': '#!/usr/bin/env bash\necho next-ok\n'
+    await test('sudo 不可用时直接返回清晰提示', async () => {
+        const NodeSSH = makeMockSSH(async (cmd) => {
+            if (cmd.includes('PRETTY_NAME')) return { code: 0, stdout: 'os=CentOS\nuid=1000\nuser=ops\n', stderr: '' };
+            if (cmd.includes('sudo -n true')) return { code: 0, stdout: 'no\n', stderr: '' };
+            return { code: 0, stdout: '', stderr: '' };
         });
-        const t0 = Date.now();
-        const r = await runner.runHost({ host: {}, manifest, files, runId: 'r2' });
-        const took = Date.now() - t0;
-        assert.ok(took < 15000, `耗时 ${took}ms`);
-        assert.strictEqual(r.scripts[0].timed_out, true);
-        assert.ok(r.scripts[0].stdout.includes('before') && !r.scripts[0].stdout.includes('after'), r.scripts[0].stdout);
-        assert.ok(/\[TIMEOUT\]/.test(r.scripts[0].stdout));
-        assert.ok(r.scripts[1].stdout.includes('next-ok'), '超时后后续脚本应继续执行');
+        const runner = new SkillRunner({ sshService, NodeSSH });
+        const res = await runner.runHost({
+            host: { id: '1', hostname: 'app-1' },
+            skill: { script: '#!/usr/bin/env bash\nid\n', timeout_sec: 30, sudo: true },
+            runId: 'run_2'
+        });
+        assert.strictEqual(res.env.sudo_ok, false);
+        assert.ok(res.script.error.includes('sudo'));
     });
 
-    await testAsync('执行：停止后剩余脚本不再执行', async () => {
-        const { manifest, files } = pack(`id: run-stop
-name: 停止
-mode: report
-scripts:
-  - { file: scripts/01.sh, title: 慢, timeout_sec: 30 }
-  - { file: scripts/02.sh, title: 后续, timeout_sec: 5 }
-`, {
-            'scripts/01.sh': '#!/usr/bin/env bash\necho start\nsleep 20\n',
-            'scripts/02.sh': '#!/usr/bin/env bash\necho should-not-run\n'
+    await test('AbortSignal 停止执行时触发远端终止并标记 stopped', async () => {
+        let killCalled = false;
+        const NodeSSH = makeMockSSH(async (cmd, opts) => {
+            if (cmd.includes('PRETTY_NAME')) return { code: 0, stdout: 'os=Ubuntu\nuid=0\n', stderr: '' };
+            if (cmd.includes('mkdir -m 700')) return { code: 0, stdout: 'ok\n', stderr: '' };
+            if (cmd.includes('cat >')) return { code: 0, stdout: '', stderr: '' };
+            if (cmd.includes('kill -TERM')) { killCalled = true; return { code: 0, stdout: '', stderr: '' }; }
+            if (cmd.includes('wxskill')) {
+                opts.onStdout && opts.onStdout(Buffer.from('partial output\n'));
+                await new Promise(r => setTimeout(r, 800));
+                return { code: 143, stdout: '', stderr: '' };
+            }
+            return { code: 0, stdout: '', stderr: '' };
         });
-        const ac = new AbortController();
-        setTimeout(() => ac.abort(), 1500);
-        const t0 = Date.now();
-        const r = await runner.runHost({ host: {}, manifest, files, runId: 'r3', signal: ac.signal });
-        assert.ok(Date.now() - t0 < 12000);
-        assert.ok(r.stopped);
-        assert.ok(r.scripts[0].stopped);
-        assert.ok(r.scripts[0].stdout.includes('start'));
-        assert.strictEqual(r.scripts[1].stopped, true);
-        assert.ok(!r.scripts[1].stdout.includes('should-not-run'));
+        const runner = new SkillRunner({ sshService, NodeSSH });
+        const ctrl = new AbortController();
+        setTimeout(() => ctrl.abort(), 120);
+        const res = await runner.runHost({
+            host: { id: '1', hostname: 'app-1' },
+            skill: { script: '#!/usr/bin/env bash\nsleep 10\n', timeout_sec: 30, sudo: false },
+            runId: 'run_3',
+            signal: ctrl.signal
+        });
+        assert.strictEqual(res.stopped, true);
+        assert.strictEqual(killCalled, true);
+        assert.ok(res.script.stdout.includes('partial output'));
     });
-};
+
+    console.log(`\n全部通过：${passed} 项`);
+})().catch(e => { console.error(e); process.exit(1); });

@@ -1545,16 +1545,14 @@ ipcMain.handle('script:delete', async (event, id) => {
 // AI 技能包（docs/requirements/AI技能包模块.md）
 // =====================================================
 let skillPackService = null;
-let skillGenerator = null;
+let skillAiHelper = null;
 
 function initSkillPack() {
   const { NodeSSH } = require('node-ssh');
   const { getDatabase } = require('../database/simple-db');
-  const { decryptSecret } = require('../database/credentialVault');
   const { SkillPackService } = require('./skillpack/service');
-  const { SkillGenerator } = require('./skillpack/generator');
+  const { SkillAiHelper } = require('./skillpack/aiHelper');
   const { registerSkillIpc } = require('./skillpack/ipc');
-  const genPrompts = require('./skillpack/genPrompts');
 
   const db = getDatabase();
   const emit = (channel, payload) => {
@@ -1568,24 +1566,19 @@ function initSkillPack() {
     NodeSSH,
     aiService,
     loadHost: (hostId) => HostModel.findById(hostId),
-    encryptSecret,
-    decryptSecret,
     emit,
     getConcurrency: () => Number(db.getSetting('max_concurrent_connections', 10)) || 10
   });
-  skillGenerator = new SkillGenerator({
-    db,
+  skillAiHelper = new SkillAiHelper({
     aiService,
-    skillService: skillPackService,
-    emit,
     getGenSettings: () => aiService.getSkillGenSettings()
   });
-  registerSkillIpc({ ipcMain, dialog, getWindow: () => mainWindow, service: skillPackService, generator: skillGenerator, genPrompts });
+  registerSkillIpc({ ipcMain, dialog, getWindow: () => mainWindow, service: skillPackService, aiHelper: skillAiHelper });
 
   skillPackService.syncBuiltins()
-    .then(r => { if (r.added.length || r.updated.length) console.log(`[技能包] 内置技能新增 ${r.added.length} 个，更新 ${r.updated.length} 个`); })
-    .catch(e => console.error('[技能包] 同步内置技能失败:', e));
-  try { skillPackService.applyRetention(); } catch (e) { console.warn('[技能包] 清理运行记录失败:', e.message); }
+    .then(r => { if (r.added.length || r.updated.length || r.migrated) console.log(`[技能库] 内置新增 ${r.added.length} 个，更新 ${r.updated.length} 个，迁移旧数据 ${r.migrated} 条`); })
+    .catch(e => console.error('[技能库] 同步内置技能失败:', e));
+  try { skillPackService.applyRetention(); } catch (e) { console.warn('[技能库] 清理运行记录失败:', e.message); }
 }
 
 // =====================================================
@@ -2071,7 +2064,8 @@ const TERMINAL_SETTING_DEFAULTS = {
   maxSessions: 20,
   autocompleteEnabled: true,
   autocompleteMinChars: 2,
-  showGutter: true
+  showGutter: true,
+  inputLineInterval: 200 // 命令输入框逐行发送的行间隔（ms）
 };
 
 function normalizeTerminalSettings(input = {}) {
@@ -2094,6 +2088,7 @@ function normalizeTerminalSettings(input = {}) {
     autocompleteEnabled: bool(input.autocompleteEnabled, d.autocompleteEnabled),
     autocompleteMinChars: int(input.autocompleteMinChars, 1, 10, d.autocompleteMinChars),
     showGutter: bool(input.showGutter, d.showGutter),
+    inputLineInterval: int(input.inputLineInterval, 0, 5000, d.inputLineInterval),
     // 右键默认改为弹出菜单时的一次性迁移标记（见 docs/requirements/远程终端模块.md 15.6）
     rightClickMigrated: true
   };

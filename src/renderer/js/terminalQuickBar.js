@@ -13,6 +13,26 @@
     const genId = (p) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
     const clone = (o) => JSON.parse(JSON.stringify(o));
 
+    // 参数占位符：{{参数名}} 或 {{参数名:默认值}}，点击时弹框填写。
+    // 参数名不能以 . 开头、不能含空白，避免误伤 docker/kubectl 的 Go 模板（{{.Names}}、{{json .}}）
+    const PARAM_RE = /\{\{([^\s{}.:][^\s{}:]*)(?::([^{}]*))?\}\}/g;
+    const PALETTE_LIMIT = 200;
+
+    /** 按出现顺序返回去重后的参数 [{ name, def }] */
+    function parseParams(content) {
+        const map = new Map();
+        for (const m of String(content || '').matchAll(PARAM_RE)) {
+            const p = map.get(m[1]);
+            if (!p) map.set(m[1], { name: m[1], def: m[2] || '' });
+            else if (!p.def && m[2]) p.def = m[2];
+        }
+        return [...map.values()];
+    }
+
+    function fillParams(content, values) {
+        return content.replace(PARAM_RE, (all, name) => (Object.prototype.hasOwnProperty.call(values, name) ? values[name] : all));
+    }
+
     class TerminalQuickBar {
         constructor(page, el) {
             this.page = page;
@@ -29,7 +49,8 @@
             this.el.innerHTML = `
                 <select class="terminal-qb-group" title="切换分组"></select>
                 <div class="terminal-qb-list"></div>
-                <button type="button" class="terminal-qb-manage" title="管理快捷命令">管理</button>
+                <button type="button" class="terminal-qb-manage" data-act="search" title="搜索全部快捷命令（Ctrl+Shift+P，macOS ⌘⇧P）">搜索</button>
+                <button type="button" class="terminal-qb-manage" data-act="manage" title="管理快捷命令">管理</button>
             `;
             this.groupSel = this.el.querySelector('.terminal-qb-group');
             this.listEl = this.el.querySelector('.terminal-qb-list');
@@ -39,7 +60,8 @@
                 this._renderButtons();
                 this._refocus();
             });
-            this.el.querySelector('.terminal-qb-manage').addEventListener('click', () => this.openManager());
+            this.el.querySelector('[data-act="manage"]').addEventListener('click', () => this.openManager());
+            this.el.querySelector('[data-act="search"]').addEventListener('click', () => this.openPalette());
             // 按钮不抢终端焦点，点击后焦点仍在终端
             this.listEl.addEventListener('mousedown', (e) => {
                 if (e.target.closest('.terminal-qb-btn')) e.preventDefault();
@@ -139,8 +161,11 @@
             this.listEl.querySelectorAll('.terminal-qb-btn').forEach(b => { b.disabled = !ready; });
         }
 
-        /** 粘贴到当前标签，不回车；多行与高危内容走与手动粘贴相同的确认 */
-        send(id) {
+        /**
+         * 粘贴到当前标签，不回车；多行与高危内容走与手动粘贴相同的确认。
+         * 含参数占位符时先弹框填写。
+         */
+        async send(id) {
             const cmd = this.commands.find(c => c.id === id);
             const view = this.page.activeReadyView();
             if (!cmd) return;
@@ -148,7 +173,198 @@
                 Utils.notify.warning('当前没有已连接的终端');
                 return;
             }
-            view.pasteText(cmd.content);
+            let text = cmd.content;
+            const params = parseParams(text);
+            if (params.length) {
+                const values = await this._askParams(cmd, params);
+                if (!values) {
+                    view.focus();
+                    return;
+                }
+                text = fillParams(text, values);
+            }
+            view.pasteText(text);
+        }
+
+        /** 参数填写对话框；取消返回 null */
+        _askParams(cmd, params) {
+            const body = document.createElement('div');
+            body.className = 'terminal-qparam';
+            const inputs = params.map((p) => {
+                const field = document.createElement('div');
+                field.className = 'qcm-field';
+                const label = document.createElement('label');
+                label.className = 'form-label';
+                label.textContent = p.name;
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.className = 'form-control';
+                input.spellcheck = false;
+                input.autocomplete = 'off';
+                input.value = p.def;
+                input.dataset.name = p.name;
+                field.append(label, input);
+                body.appendChild(field);
+                return input;
+            });
+            const previewLabel = document.createElement('label');
+            previewLabel.className = 'form-label';
+            previewLabel.textContent = '预览（粘贴到终端，不自动回车）';
+            const preview = document.createElement('div');
+            preview.className = 'terminal-qparam-preview';
+            body.append(previewLabel, preview);
+
+            const collect = () => Object.fromEntries(inputs.map(i => [i.dataset.name, i.value.trim()]));
+            const renderPreview = () => {
+                const v = collect();
+                // 未填写的参数在预览中保留占位符
+                Object.keys(v).forEach((k) => { if (!v[k]) delete v[k]; });
+                preview.textContent = fillParams(cmd.content, v);
+            };
+            inputs.forEach(i => i.addEventListener('input', renderPreview));
+            renderPreview();
+
+            const KEEP = window.TerminalPage.KEEP_OPEN;
+            const submit = () => {
+                const empty = inputs.find(i => !i.value.trim());
+                if (empty) {
+                    Utils.notify.warning(`请填写「${empty.dataset.name}」`);
+                    empty.focus();
+                    return KEEP;
+                }
+                return collect();
+            };
+            const { done } = window.TerminalPage.openDialog({
+                title: `填写参数：${cmd.name}`,
+                body,
+                width: '520px',
+                buttons: [
+                    { text: '取消', cls: 'btn-secondary', value: null },
+                    { text: '粘贴到终端', cls: 'btn-primary', primary: true, value: submit }
+                ],
+                onOpen: ({ primaryBtn }) => {
+                    // 回车：未到最后一个字段时跳到下一个，最后一个字段提交
+                    inputs.forEach((input, i) => input.addEventListener('keydown', (e) => {
+                        if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+                        e.preventDefault();
+                        if (i < inputs.length - 1) inputs[i + 1].focus();
+                        else primaryBtn.click();
+                    }));
+                    const first = inputs.find(i => !i.value) || inputs[0];
+                    first.focus();
+                    first.select();
+                }
+            });
+            return done;
+        }
+
+        /** 搜索全部分组的快捷命令，↑↓ 选择，回车发送 */
+        openPalette() {
+            if (!this.page.activeReadyView()) {
+                Utils.notify.warning('当前没有已连接的终端');
+                return;
+            }
+            if (this._paletteOpen) return;
+            const groupName = new Map(this.groups.map(g => [g.id, g.name]));
+            const groupOrder = new Map(this.groups.map((g, i) => [g.id, i]));
+            const all = this.commands
+                .filter(c => groupName.has(c.group_id))
+                .sort((a, b) => groupOrder.get(a.group_id) - groupOrder.get(b.group_id) || a.sort_order - b.sort_order);
+
+            const body = document.createElement('div');
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'form-control';
+            input.placeholder = '搜索命令名称、内容、说明或分组（↑↓ 选择，Enter 粘贴）';
+            input.spellcheck = false;
+            input.autocomplete = 'off';
+            const list = document.createElement('div');
+            list.className = 'terminal-qp-list';
+            body.append(input, list);
+
+            let shown = [];
+            let index = 0;
+            const setIndex = (i, scroll) => {
+                const items = list.querySelectorAll('.terminal-qp-item');
+                if (!items.length) return;
+                index = ((i % items.length) + items.length) % items.length;
+                items.forEach((el, k) => el.classList.toggle('active', k === index));
+                if (scroll) items[index].scrollIntoView({ block: 'nearest' });
+            };
+            const render = () => {
+                const kw = input.value.trim().toLowerCase();
+                const words = kw ? kw.split(/\s+/) : [];
+                const matched = words.length
+                    ? all.filter((c) => {
+                        const text = `${c.name} ${c.content} ${c.description || ''} ${groupName.get(c.group_id)}`.toLowerCase();
+                        return words.every(w => text.includes(w));
+                    })
+                    : all;
+                shown = matched.slice(0, PALETTE_LIMIT);
+                list.textContent = '';
+                if (!shown.length) {
+                    const empty = document.createElement('div');
+                    empty.className = 'terminal-qp-empty';
+                    empty.textContent = all.length ? '无匹配命令' : '暂无快捷命令';
+                    list.appendChild(empty);
+                    return;
+                }
+                shown.forEach((c, i) => {
+                    const item = document.createElement('div');
+                    item.className = 'terminal-qp-item';
+                    item.dataset.index = String(i);
+                    item.title = (c.description ? `${c.description}\n` : '') + c.content;
+                    const g = document.createElement('span');
+                    g.className = 'terminal-qp-group';
+                    g.textContent = groupName.get(c.group_id);
+                    const n = document.createElement('span');
+                    n.className = 'terminal-qp-name';
+                    n.textContent = c.name;
+                    const ct = document.createElement('span');
+                    ct.className = 'terminal-qp-content';
+                    ct.textContent = c.content.split('\n')[0];
+                    item.append(g, n, ct);
+                    list.appendChild(item);
+                });
+                setIndex(0, false);
+            };
+
+            this._paletteOpen = true;
+            const { done, close } = window.TerminalPage.openDialog({
+                title: '搜索快捷命令',
+                body,
+                width: '680px',
+                buttons: [{ text: '取消', cls: 'btn-secondary', value: null }],
+                onOpen: () => {
+                    input.focus();
+                }
+            });
+            input.addEventListener('input', render);
+            input.addEventListener('keydown', (e) => {
+                if (e.isComposing || e.keyCode === 229) return;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    setIndex(index + (e.key === 'ArrowDown' ? 1 : -1), true);
+                } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (shown[index]) close(shown[index].id);
+                }
+            });
+            list.addEventListener('mousemove', (e) => {
+                const item = e.target.closest('.terminal-qp-item');
+                if (item && Number(item.dataset.index) !== index) setIndex(Number(item.dataset.index), false);
+            });
+            list.addEventListener('click', (e) => {
+                const item = e.target.closest('.terminal-qp-item');
+                if (item && shown[Number(item.dataset.index)]) close(shown[Number(item.dataset.index)].id);
+            });
+            render();
+
+            done.then((id) => {
+                this._paletteOpen = false;
+                if (id) this.send(id);
+                else this._refocus();
+            });
         }
 
         // ---------------- 管理对话框 ----------------
@@ -203,7 +419,7 @@
                             </div>
                         </div>
                         <div class="qcm-field">
-                            <label class="form-label">命令内容（点击按钮时粘贴到终端，不自动回车）</label>
+                            <label class="form-label">命令内容（点击时粘贴到终端，不自动回车；写 {{参数名}} 或 {{参数名:默认值}} 时点击弹框填写）</label>
                             <textarea class="form-control" data-field="c-content" rows="4" spellcheck="false" maxlength="${CONTENT_MAX}"></textarea>
                         </div>
                         <div class="qcm-field">

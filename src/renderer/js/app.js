@@ -1941,16 +1941,16 @@ class SSHToolsApp {
                             <small class="form-text text-muted">开启后每次请求的完整 Prompt（含脚本内容）将明文记录在本地数据库，仅用于审计排查，请注意数据安全；关闭时仅记录请求字符数。</small>
                         </div>
                         <details class="form-group" style="margin-bottom: 0.75rem;" ${aiSettings.skillGen && (aiSettings.skillGen.model || aiSettings.skillGen.baseUrl) ? 'open' : ''}>
-                            <summary style="cursor: pointer; font-weight: 500;">技能生成（可选单独模型）</summary>
-                            <small class="form-text text-muted" style="display:block;margin:6px 0 8px;">技能库「新建技能」「让 AI 修改」使用的模型。生成技能包需要较强的模型，留空时使用上面的默认模型。只填模型名时沿用上面的 Base URL 和 Key。</small>
+                            <summary style="cursor: pointer; font-weight: 500;">技能 AI 辅助（可选单独模型）</summary>
+                            <small class="form-text text-muted" style="display:block;margin:6px 0 8px;">技能库工作台中「AI 生成/修改」「根据脚本生成提示词」「修复脚本」使用的模型，留空时复用上面的默认模型。</small>
                             <div style="display:flex;gap:1rem;flex-wrap:wrap;">
                                 <div class="form-group" style="flex:1;min-width:160px;margin-bottom:0.5rem;">
-                                    <label for="aiSkillGenModel">生成模型</label>
+                                    <label for="aiSkillGenModel">模型</label>
                                     <input type="text" class="form-control" id="aiSkillGenModel" value="${(aiSettings.skillGen && aiSettings.skillGen.model) || ''}" placeholder="留空使用默认模型" autocomplete="off">
                                 </div>
-                                <div class="form-group" style="flex:1;min-width:160px;margin-bottom:0.5rem;">
-                                    <label for="aiSkillReviewModel">审查模型</label>
-                                    <input type="text" class="form-control" id="aiSkillReviewModel" value="${(aiSettings.skillGen && aiSettings.skillGen.reviewModel) || ''}" placeholder="留空与生成模型相同" autocomplete="off">
+                                <div class="form-group" style="width:120px;margin-bottom:0.5rem;">
+                                    <label for="aiSkillGenTimeout">请求超时(秒)</label>
+                                    <input type="number" class="form-control" id="aiSkillGenTimeout" value="${(aiSettings.skillGen && aiSettings.skillGen.timeoutSec) || 180}" min="30" max="900">
                                 </div>
                             </div>
                             <div style="display:flex;gap:1rem;flex-wrap:wrap;">
@@ -1962,15 +1962,7 @@ class SSHToolsApp {
                                     <label for="aiSkillGenApiKey">单独的 API Key</label>
                                     <input type="password" class="form-control" id="aiSkillGenApiKey" placeholder="${aiSettings.skillGen && aiSettings.skillGen.hasKey ? '(已存储，留空则不变)' : '填写单独 Base URL 时必填'}" autocomplete="new-password">
                                 </div>
-                                <div class="form-group" style="width:120px;margin-bottom:0.5rem;">
-                                    <label for="aiSkillGenTimeout">请求超时(秒)</label>
-                                    <input type="number" class="form-control" id="aiSkillGenTimeout" value="${(aiSettings.skillGen && aiSettings.skillGen.timeoutSec) || 300}" min="30" max="900">
-                                </div>
                             </div>
-                            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                                <input type="checkbox" id="aiSkillReviewEnabled" ${!aiSettings.skillGen || aiSettings.skillGen.reviewEnabled !== false ? 'checked' : ''}>
-                                <span>生成后进行独立审查（每次约多消耗 1.5 万 Token 输入，能发现诊断逻辑问题）</span>
-                            </label>
                         </details>
                         ${aiSettings.totalCalls > 0 ? `
                         <div class="ai-usage-stats">累计分析 ${aiSettings.totalCalls} 次 · 消耗 ${aiSettings.totalTokens.toLocaleString()} tokens（输入 ${(aiSettings.totalPromptTokens || 0).toLocaleString()} / 输出 ${(aiSettings.totalCompletionTokens || 0).toLocaleString()}）</div>
@@ -2118,11 +2110,9 @@ class SSHToolsApp {
                                             logFullRequest: !!(aiLogFullEl && aiLogFullEl.checked),
                                             skillGen: {
                                                 model: ((document.getElementById('aiSkillGenModel') || {}).value || '').trim(),
-                                                reviewModel: ((document.getElementById('aiSkillReviewModel') || {}).value || '').trim(),
                                                 baseUrl: ((document.getElementById('aiSkillGenBaseUrl') || {}).value || '').trim(),
                                                 apiKey: ((document.getElementById('aiSkillGenApiKey') || {}).value || '').trim(),
-                                                timeoutSec: Number((document.getElementById('aiSkillGenTimeout') || {}).value) || 300,
-                                                reviewEnabled: !!(document.getElementById('aiSkillReviewEnabled') || {}).checked
+                                                timeoutSec: Number((document.getElementById('aiSkillGenTimeout') || {}).value) || 180
                                             }
                                         });
                                         if (!aiResult.success) {
@@ -2659,20 +2649,92 @@ class SSHToolsApp {
         }
     }
     
-    // 主机筛选功能（性能优化版）
-    filterHosts() {
-        // 批量IP精确匹配模式
+    // 筛选的基础数据集：批量IP模式下为精确匹配到的主机，否则为全量主机
+    // 顶部关键字搜索与下拉筛选（含级联选项计算）都基于此集合，从而在批量搜索结果内二次筛选
+    getFilterBaseHosts() {
         if (this.batchSearchMode && this.batchSearchIPs.length > 0) {
             const ipSet = new Set(this.batchSearchIPs);
-            this.filteredHosts = this.hosts.filter(host => ipSet.has(host.ip));
+            return this.hosts.filter(host => ipSet.has(host.ip));
+        }
+        return this.hosts;
+    }
 
+    // 判断主机是否满足关键字搜索与下拉筛选条件
+    matchesHostFilters(host) {
+        // 搜索关键词过滤
+        if (this.searchKeyword) {
+            const keyword = this.searchKeyword.toLowerCase();
+            const hostname = (host.hostname || '').toLowerCase();
+            const ip = (host.ip || '').toLowerCase();
+            const description = (host.description || '').toLowerCase();
+            const systemName = (host.systemName || host.system_name || '').toLowerCase();
+            const appName = (host.appName || host.app_name || '').toLowerCase();
+            const owner = (host.owner || '').toLowerCase();
+
+            if (!(hostname.includes(keyword) ||
+                  ip.includes(keyword) ||
+                  description.includes(keyword) ||
+                  systemName.includes(keyword) ||
+                  appName.includes(keyword) ||
+                  owner.includes(keyword))) {
+                return false;
+            }
+        }
+
+        // 系统名称过滤
+        if (this.systemNameFilter &&
+            (host.systemName !== this.systemNameFilter && host.system_name !== this.systemNameFilter)) {
+            return false;
+        }
+
+        // 应用名称过滤
+        if (this.appNameFilter &&
+            (host.appName !== this.appNameFilter && host.app_name !== this.appNameFilter)) {
+            return false;
+        }
+
+        // 机房过滤
+        if (this.datacenterFilter && host.datacenter !== this.datacenterFilter) {
+            return false;
+        }
+
+        // 环境过滤
+        if (this.environmentFilter && host.environment !== this.environmentFilter) {
+            return false;
+        }
+
+        // 负责人过滤
+        if (this.ownerFilter && host.owner !== this.ownerFilter) {
+            return false;
+        }
+
+        // 状态过滤
+        if (this.statusFilter && host.status !== this.statusFilter) {
+            return false;
+        }
+
+        // 系统版本（OS 类型）过滤
+        if (this.osTypeFilter && (host.osType || host.os_type || '') !== this.osTypeFilter) {
+            return false;
+        }
+
+        return true;
+    }
+
+    // 主机筛选功能（性能优化版）
+    filterHosts() {
+        const baseHosts = this.getFilterBaseHosts();
+        this.filteredHosts = baseHosts.filter(host => this.matchesHostFilters(host));
+
+        // 批量IP精确匹配模式：状态条统计基于 IP 匹配结果，并提示二次筛选后的显示数量
+        if (this.batchSearchMode && this.batchSearchIPs.length > 0) {
             // 统计匹配结果中各 IP 在库中的次数（用于检测库中重复记录）
             const dbIPCount = {};
-            this.filteredHosts.forEach(h => { dbIPCount[h.ip] = (dbIPCount[h.ip] || 0) + 1; });
+            baseHosts.forEach(h => { dbIPCount[h.ip] = (dbIPCount[h.ip] || 0) + 1; });
             const dupDBCount = Object.values(dbIPCount).filter(c => c > 1).reduce((s, c) => s + (c - 1), 0);
 
             // 未找到的 IP
-            const matchedIPSet = new Set(this.filteredHosts.map(h => h.ip));
+            const matchedIPSet = new Set(baseHosts.map(h => h.ip));
             const notFoundIPs = this.batchSearchIPs.filter(ip => !matchedIPSet.has(ip));
 
             // 获取输入重复信息
@@ -2685,69 +2747,9 @@ class SSHToolsApp {
                 notFoundIPs,
                 dupInputCount: bStats.dupInputCount || 0,
                 dupInputIPs: bStats.dupInputIPs || [],
-                dupDBCount
-            });
-        } else {
-            // 普通模精性能优化：使用一次遍历完成所有筛选
-            this.filteredHosts = this.hosts.filter(host => {
-                // 搜索关键词过滤
-                if (this.searchKeyword) {
-                    const keyword = this.searchKeyword.toLowerCase();
-                    const hostname = (host.hostname || '').toLowerCase();
-                    const ip = (host.ip || '').toLowerCase();
-                    const description = (host.description || '').toLowerCase();
-                    const systemName = (host.systemName || host.system_name || '').toLowerCase();
-                    const appName = (host.appName || host.app_name || '').toLowerCase();
-                    const owner = (host.owner || '').toLowerCase();
-
-                    if (!(hostname.includes(keyword) ||
-                          ip.includes(keyword) ||
-                          description.includes(keyword) ||
-                          systemName.includes(keyword) ||
-                          appName.includes(keyword) ||
-                          owner.includes(keyword))) {
-                        return false;
-                    }
-                }
-
-                // 系统名称过滤
-                if (this.systemNameFilter &&
-                    (host.systemName !== this.systemNameFilter && host.system_name !== this.systemNameFilter)) {
-                    return false;
-                }
-
-                // 应用名称过滤
-                if (this.appNameFilter &&
-                    (host.appName !== this.appNameFilter && host.app_name !== this.appNameFilter)) {
-                    return false;
-                }
-
-                // 机房过滤
-                if (this.datacenterFilter && host.datacenter !== this.datacenterFilter) {
-                    return false;
-                }
-
-                // 环境过滤
-                if (this.environmentFilter && host.environment !== this.environmentFilter) {
-                    return false;
-                }
-
-                // 负责人过滤
-                if (this.ownerFilter && host.owner !== this.ownerFilter) {
-                    return false;
-                }
-
-                // 状态过滤
-                if (this.statusFilter && host.status !== this.statusFilter) {
-                    return false;
-                }
-
-                // 系统版本（OS 类型）过滤
-                if (this.osTypeFilter && (host.osType || host.os_type || '') !== this.osTypeFilter) {
-                    return false;
-                }
-
-                return true;
+                dupDBCount,
+                resultTotal: baseHosts.length,
+                shownCount: this.filteredHosts.length
             });
         }
 
@@ -3021,6 +3023,9 @@ class SSHToolsApp {
             const input = Utils.$('#hostSearchInput');
             if (input) input.value = text.replace(/[\r\n]+/g, ' ').trim();
             this.searchKeyword = text.replace(/[\r\n]+/g, ' ').trim();
+            this._pendingBatchStats = null;
+            this.updateSearchStatusBar(null);
+            this.updateFilters(); // 退出批量模式时下拉选项恢复为全量数据口径
             this.filterHosts();
             return;
         }
@@ -3032,6 +3037,9 @@ class SSHToolsApp {
         const input = Utils.$('#hostSearchInput');
         if (input) input.value = '';
         this._pendingBatchStats = { dupInputCount, dupInputIPs, invalidTokens };
+        // 进入批量模式时清空下拉筛选，先完整展示搜索结果；之后的下拉筛选只作用于结果集
+        this.resetDropdownFilterValues();
+        this.updateFilters(); // 下拉选项与计数切换为搜索结果口径
         this.filterHosts(); // filterHosts 内会更新状态条
     }
 
@@ -3041,7 +3049,26 @@ class SSHToolsApp {
         this.batchSearchIPs = [];
         this._pendingBatchStats = null;
         this.updateSearchStatusBar(null);
+        this.updateFilters();
         this.filterHosts();
+    }
+
+    // 仅清空 7 个下拉筛选的值（不清搜索框、不提示），供进入批量IP模式时使用
+    resetDropdownFilterValues() {
+        [
+            '#hostSystemNameFilter', '#hostAppNameFilter', '#hostDatacenterFilter',
+            '#hostEnvironmentFilter', '#hostOwnerFilter', '#hostStatusFilter', '#hostOsTypeFilter'
+        ].forEach(id => {
+            const select = Utils.$(id);
+            if (select) select.value = '';
+        });
+        this.systemNameFilter = '';
+        this.appNameFilter = '';
+        this.datacenterFilter = '';
+        this.environmentFilter = '';
+        this.ownerFilter = '';
+        this.statusFilter = '';
+        this.osTypeFilter = '';
     }
 
     // 更新搜索状态条
@@ -3082,6 +3109,7 @@ class SSHToolsApp {
         this.batchSearchIPs = [];
         this._pendingBatchStats = null;
         this.updateSearchStatusBar(null);
+        this.updateFilters();
         this.filterHosts();
     }
 
@@ -3216,8 +3244,10 @@ class SSHToolsApp {
 
         // 根据当前筛选条件获取可用的主机列表（用于级联筛选）
         // excludeKey 表示在计算该字段的下拉选项时，忽略该字段自身的过滤条件
+        // 批量IP模式下以搜索结果为基础集合，下拉选项与计数只反映结果内的数据
+        const baseHosts = this.getFilterBaseHosts();
         const getFilteredHostsExcept = (excludeKey) => {
-            return this.hosts.filter(host => {
+            return baseHosts.filter(host => {
                 if (excludeKey !== 'systemName' && this.systemNameFilter &&
                     host.systemName !== this.systemNameFilter && host.system_name !== this.systemNameFilter) {
                     return false;

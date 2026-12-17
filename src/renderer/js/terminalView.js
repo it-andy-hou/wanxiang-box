@@ -212,6 +212,21 @@
             ipcRenderer.send('terminal:input', { sessionId: this.sessionId, data });
         }
 
+        /**
+         * 模拟键盘输入（按键栏使用）：与真实按键走同一路径，补全状态同步更新，不经过粘贴确认。
+         * keyFn 为函数时按当前终端模式生成序列（方向键在 vim/less 中需用应用模式序列）。
+         */
+        sendKey(keyFn) {
+            if (this.state !== 'ready' || !this.sessionId) return;
+            const appCursor = !!(this.term.modes && this.term.modes.applicationCursorKeysMode);
+            const data = typeof keyFn === 'function' ? keyFn({ appCursor }) : keyFn;
+            if (!data) return;
+            this._hideAskAi();
+            if (this.ac) this.ac.onInput(data);
+            this.term.scrollToBottom();
+            ipcRenderer.send('terminal:input', { sessionId: this.sessionId, data });
+        }
+
         /** 更新高亮规则；中途开启时按 xterm 当前是否处于备用屏幕初始化解析状态 */
         applyHighlight(highlight) {
             const wasEnabled = this.highlight.enabled;
@@ -498,6 +513,7 @@
                 if (key === '=' || key === '+') { e.preventDefault(); this.zoom(1); return false; }
                 if (key === '-') { e.preventDefault(); this.zoom(-1); return false; }
                 if (key === '0') { e.preventDefault(); this.zoom(0); return false; }
+                if (key === 'p' && e.shiftKey) { e.preventDefault(); this.page.openCommandPalette(); return false; }
                 return false;                               // 其他 Cmd 组合键不发往远端
             }
 
@@ -507,6 +523,7 @@
                     if (key === 'v') { e.preventDefault(); this.pasteText(readClipboard()); return false; }
                     if (key === 'a') { e.preventDefault(); this.term.selectAll(); return false; }
                     if (key === 'f') { e.preventDefault(); this.openSearch(); return false; }
+                    if (key === 'p') { e.preventDefault(); this.page.openCommandPalette(); return false; }
                 }
                 if (e.shiftKey && key === 'insert') return false;   // 交给原生 paste 事件
                 if (e.ctrlKey && !e.shiftKey && !e.altKey) {

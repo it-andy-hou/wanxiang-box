@@ -1,4 +1,4 @@
-// 技能包 IPC 注册（主进程）。所有处理函数返回 { success, data } 或 { success: false, message, issues?, riskKeys? }。
+// 极简技能库 IPC 注册（主进程）。
 
 const fs = require('fs');
 const path = require('path');
@@ -8,35 +8,26 @@ function wrap(fn) {
         try {
             return { success: true, data: await fn(event, ...args) };
         } catch (e) {
-            console.error('[skillpack]', e && e.message);
+            console.error('[skill]', e && e.message);
             return { success: false, message: e.message, issues: e.issues, riskKeys: e.riskKeys };
         }
     };
 }
 
-/**
- * @param {object} o { ipcMain, dialog, getWindow, service, generator, genPrompts }
- */
-function registerSkillIpc({ ipcMain, dialog, getWindow, service, generator, genPrompts }) {
+function registerSkillIpc({ ipcMain, dialog, getWindow, service, aiHelper }) {
     const h = (name, fn) => ipcMain.handle(`skill:${name}`, wrap(fn));
 
     // ---- 技能库 ----
     h('list', (e, opts) => service.list(opts || {}));
     h('get', (e, id) => service.get(id));
     h('validate', (e, payload) => service.validate(payload || {}));
-    h('save', (e, opts) => service.save(opts || {}));
+    h('save', (e, payload) => service.save(payload || {}));
     h('clone', (e, id) => service.clone(id));
-    h('updateForm', (e, id, form) => service.updateForm(id, form || {}));
-    h('updateFiles', (e, id, files, riskAck) => service.updateFiles(id, files, riskAck));
+    h('resetBuiltin', (e, id) => service.resetBuiltin(id));
     h('remove', (e, id) => service.remove(id));
     h('restoreHidden', () => service.restoreHidden());
     h('setPinned', (e, id, pinned) => service.setPinned(id, pinned));
     h('pinnedMenu', () => service.pinnedMenu());
-    h('savePreset', (e, id, preset) => service.savePreset(id, preset || {}));
-    h('deletePreset', (e, id, presetId) => service.deletePreset(id, presetId));
-    h('builtinDiff', (e, id) => service.builtinDiff(id));
-    h('adoptBuiltin', (e, id) => service.adoptBuiltin(id));
-    h('ignoreBuiltin', (e, id) => service.ignoreBuiltinUpdate(id));
     h('exportText', (e, id) => service.exportText(id));
 
     h('exportFiles', async (e, ids) => {
@@ -45,19 +36,27 @@ function registerSkillIpc({ ipcMain, dialog, getWindow, service, generator, genP
         const win = getWindow();
         if (list.length === 1) {
             const p = service.get(list[0]);
-            const r = await dialog.showSaveDialog(win, { title: '导出技能', defaultPath: `${p.id}.wxskill`, filters: [{ name: '万象匣技能', extensions: ['wxskill'] }] });
+            const r = await dialog.showSaveDialog(win, {
+                title: '导出技能',
+                defaultPath: `${p.id}.md`,
+                filters: [{ name: 'Markdown 技能文件', extensions: ['md'] }]
+            });
             if (r.canceled || !r.filePath) return { canceled: true };
             fs.writeFileSync(r.filePath, service.exportText(p.id), 'utf8');
             return { count: 1, path: r.filePath };
         }
         const r = await dialog.showOpenDialog(win, { title: '选择导出目录', properties: ['openDirectory', 'createDirectory'] });
         if (r.canceled || !r.filePaths[0]) return { canceled: true };
-        for (const id of list) fs.writeFileSync(path.join(r.filePaths[0], `${id}.wxskill`), service.exportText(id), 'utf8');
+        for (const id of list) fs.writeFileSync(path.join(r.filePaths[0], `${id}.md`), service.exportText(id), 'utf8');
         return { count: list.length, path: r.filePaths[0] };
     });
 
     h('pickImportFiles', async () => {
-        const r = await dialog.showOpenDialog(getWindow(), { title: '导入技能', properties: ['openFile', 'multiSelections'], filters: [{ name: '万象匣技能', extensions: ['wxskill', 'txt', 'md'] }] });
+        const r = await dialog.showOpenDialog(getWindow(), {
+            title: '导入技能',
+            properties: ['openFile', 'multiSelections'],
+            filters: [{ name: '技能文件（.md / .wxskill / .json）', extensions: ['md', 'wxskill', 'txt', 'json', 'sh'] }]
+        });
         if (r.canceled) return [];
         return r.filePaths.slice(0, 50).map(p => {
             const st = fs.statSync(p);
@@ -74,12 +73,10 @@ function registerSkillIpc({ ipcMain, dialog, getWindow, service, generator, genP
     });
 
     // ---- 运行 ----
-    h('preflight', (e, opts) => service.preflight(opts || {}));
     h('startRun', (e, opts) => service.startRun(opts || {}));
     h('stopRun', (e, runId) => service.stopRun(runId));
-    h('getRun', (e, runId, opts) => service.getRun(runId, opts || {}));
+    h('getRun', (e, runId) => service.getRun(runId));
     h('listRuns', (e, opts) => service.listRuns(opts || {}));
-    h('compareRuns', (e, runId, baseRunId) => service.compareRuns(runId, baseRunId));
     h('reanalyze', (e, runId, opts) => service.reanalyze(runId, opts || {}));
     h('chat', (e, runId, analysisId, question) => service.chat(runId, analysisId, question));
     h('setRunKeep', (e, runId, keep) => service.setRunKeep(runId, keep));
@@ -91,22 +88,10 @@ function registerSkillIpc({ ipcMain, dialog, getWindow, service, generator, genP
         return { path: r.filePath };
     });
 
-    // ---- 生成 ----
-    h('externalPrompt', () => genPrompts.externalGeneratePrompt());
-    h('externalModifyPrompt', (e, id, request) => genPrompts.modifyPrompt({ request, bundle: service.exportText(id), external: true }));
-    h('externalFixPrompt', (e, { issues, env, text }) => genPrompts.fixPrompt({ issues, env, bundle: text, external: true }));
-    h('gen:create', (e, opts) => generator.create(opts || {}));
-    h('gen:get', (e, id) => generator.get(id));
-    h('gen:list', () => generator.list());
-    h('gen:answer', (e, id, answers) => generator.answer(id, answers || {}));
-    h('gen:feedback', (e, id, text) => generator.feedback(id, text));
-    h('gen:confirm', (e, id) => generator.confirm(id));
-    h('gen:fixFromTrial', (e, id, payload) => generator.fixFromTrial(id, payload || {}));
-    h('gen:publish', (e, id, opts) => generator.publish(id, opts || {}));
-    h('gen:discard', (e, id) => generator.discard(id));
-    h('gen:cancel', (e, id) => generator.cancel(id));
-    h('gen:retry', (e, id) => generator.retry(id));
-    h('gen:handoff', (e, id) => generator.externalHandoff(id));
+    // ---- 轻量化 AI 辅助 ----
+    h('ai:generate', (e, payload) => aiHelper.generate(payload || {}));
+    h('ai:generatePrompt', (e, payload) => aiHelper.generatePrompt(payload || {}));
+    h('ai:fix', (e, payload) => aiHelper.fix(payload || {}));
 }
 
 module.exports = { registerSkillIpc };

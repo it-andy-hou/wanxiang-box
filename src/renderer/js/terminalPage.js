@@ -196,7 +196,7 @@
                 this.settings = {
                     fontSize: 14, scrollback: 10000, cursorStyle: 'block', cursorBlink: true, copyOnSelect: false,
                     rightClickAction: 'menu', confirmMultilinePaste: true, confirmCloseTab: true, maxSessions: 20,
-                    autocompleteEnabled: true, autocompleteMinChars: 2, showGutter: true
+                    autocompleteEnabled: true, autocompleteMinChars: 2, showGutter: true, inputLineInterval: 200
                 };
             }
 
@@ -227,6 +227,20 @@
                 this.quickBar = new window.TerminalQuickBar(this, document.getElementById('terminalQuickBar'));
                 document.getElementById('terminalQuickBarBtn').addEventListener('click', () => this.quickBar.toggle());
                 await this.quickBar.init();
+            }
+
+            // 按键栏（控制键、方向键、F1-F12、Vim、tmux），独立开关
+            if (window.TerminalKeyBar) {
+                this.keyBar = new window.TerminalKeyBar(this, document.getElementById('terminalKeyBar'));
+                document.getElementById('terminalKeyBarBtn').addEventListener('click', () => this.keyBar.toggle());
+                this.keyBar.init();
+            }
+
+            // 命令输入框（与快捷命令栏互不影响，见需求文档第 16 节）
+            if (window.TerminalCommandInput) {
+                this.cmdInput = new window.TerminalCommandInput.TerminalCommandInput(this, document.getElementById('terminalCmdInput'));
+                document.getElementById('terminalCmdInputBtn').addEventListener('click', () => this.cmdInput.toggle());
+                this.cmdInput.init();
             }
             this.render();
         }
@@ -294,6 +308,7 @@
             }
             this._startTicker();
             this.renderStatus();
+            if (this.cmdInput) this.cmdInput.layout();
         }
 
         onHide() {
@@ -409,6 +424,7 @@
             const idx = this.views.indexOf(view);
             this.dismissPrompt(view);
             if (this.aiPanel) this.aiPanel.onViewRemoved(view);
+            if (this.cmdInput) this.cmdInput.onViewRemoved(view);
             view.dispose();
             if (idx >= 0) this.views.splice(idx, 1);
             if (this.active === view) {
@@ -434,6 +450,13 @@
             this._renderTabs();
             this.renderStatus();
             if (this.quickBar) this.quickBar.refreshState();
+            if (this.keyBar) this.keyBar.refreshState();
+            if (this.cmdInput) this.cmdInput.refreshState();
+        }
+
+        /** 快捷命令搜索面板（Ctrl+Shift+P / ⌘⇧P） */
+        openCommandPalette() {
+            if (this.quickBar) this.quickBar.openPalette();
         }
 
         /** 当前可接收输入的标签（快捷命令栏使用） */
@@ -553,23 +576,40 @@
             this.pickerInput = document.getElementById('terminalPickerSearch');
             this.pickerList = document.getElementById('terminalPickerList');
             this.pickerRecent = document.getElementById('terminalPickerRecent');
+            this.pickerIndex = 0;
             this.pickerInput.addEventListener('input', () => this._renderPicker());
             this.pickerInput.addEventListener('keydown', (e) => {
-                if (e.key === 'Enter') {
-                    const first = this.pickerList.querySelector('.terminal-picker-item');
-                    if (first) first.click();
+                // 输入法选词时的方向键与回车不处理
+                if (e.isComposing || e.keyCode === 229) return;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    this._setPickerIndex(this.pickerIndex + (e.key === 'ArrowDown' ? 1 : -1), true);
+                } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    const item = this._pickerItems()[this.pickerIndex];
+                    if (item) item.click();
                 } else if (e.key === 'Escape' && this.views.length) {
                     this.togglePicker(false);
                 }
             });
             const onPick = (e) => {
                 const item = e.target.closest('[data-host-id]');
-                if (!item) return;
+                // 面板已关闭（如连按回车）时不再重复打开
+                if (!item || !this.pickerOpen) return;
                 const host = this._hosts().find(h => String(h.id) === item.dataset.hostId);
                 if (host) this.open(host);
             };
-            this.pickerList.addEventListener('click', onPick);
-            this.pickerRecent.addEventListener('click', onPick);
+            // 鼠标移动时同步高亮（用 mousemove，避免键盘滚动列表时被鼠标所在位置抢走高亮）
+            const onHover = (e) => {
+                const item = e.target.closest('.terminal-picker-item');
+                if (!item) return;
+                const idx = this._pickerItems().indexOf(item);
+                if (idx >= 0 && idx !== this.pickerIndex) this._setPickerIndex(idx, false);
+            };
+            [this.pickerList, this.pickerRecent].forEach((el) => {
+                el.addEventListener('click', onPick);
+                el.addEventListener('mousemove', onHover);
+            });
             document.getElementById('terminalPickerClose').addEventListener('click', () => this.togglePicker(false));
         }
 
@@ -611,7 +651,21 @@
             const kw = this.pickerInput.value.trim().toLowerCase();
             const fields = (h) => [h.hostname, h.ip, h.username, h.systemName, h.system_name, h.appName, h.app_name, h.environment, h.datacenter]
                 .filter(Boolean).join(' ').toLowerCase();
-            const matched = kw ? hosts.filter(h => fields(h).includes(kw)) : hosts;
+            // 排序：IP/主机名完全匹配 > 前缀匹配 > 包含 > 其他字段包含，同级保持原顺序
+            const rank = (h) => {
+                const keys = [h.ip, h.hostname].filter(Boolean).map(s => String(s).toLowerCase());
+                if (keys.some(s => s === kw)) return 0;
+                if (keys.some(s => s.startsWith(kw))) return 1;
+                if (keys.some(s => s.includes(kw))) return 2;
+                return 3;
+            };
+            const matched = kw
+                ? hosts.filter(h => fields(h).includes(kw))
+                    .map((h, i) => ({ h, i, r: rank(h) }))
+                    .sort((a, b) => a.r - b.r || a.i - b.i)
+                    .map(x => x.h)
+                : hosts;
+            this.pickerIndex = 0;
 
             const recentIds = Utils.storage.get(RECENT_KEY, []) || [];
             const recent = recentIds.map(id => hosts.find(h => h.id === id)).filter(Boolean);
@@ -635,6 +689,28 @@
             const shown = matched.slice(0, PICKER_LIMIT);
             this.pickerList.innerHTML = shown.map(h => this._hostItemHtml(h)).join('') +
                 (matched.length > PICKER_LIMIT ? `<div class="terminal-picker-empty">共 ${matched.length} 台，仅显示前 ${PICKER_LIMIT} 台，请输入关键词缩小范围</div>` : '');
+            this._setPickerIndex(0, false);
+        }
+
+        /** 可键盘选择的条目：最近连接在前，全部主机在后 */
+        _pickerItems() {
+            return [
+                ...this.pickerRecent.querySelectorAll('.terminal-picker-item'),
+                ...this.pickerList.querySelectorAll('.terminal-picker-item')
+            ];
+        }
+
+        /** 设置高亮条目，越界时首尾循环；scroll 为 true 时滚动到可见位置 */
+        _setPickerIndex(index, scroll) {
+            const items = this._pickerItems();
+            if (!items.length) {
+                this.pickerIndex = 0;
+                return;
+            }
+            const n = items.length;
+            this.pickerIndex = ((index % n) + n) % n;
+            items.forEach((el, i) => el.classList.toggle('active', i === this.pickerIndex));
+            if (scroll) items[this.pickerIndex].scrollIntoView({ block: 'nearest' });
         }
 
         _remember(hostId) {
@@ -1281,6 +1357,8 @@
                         </select>
                         <label class="form-label" for="tsMaxSessions">最大会话数</label>
                         <input class="form-control" id="tsMaxSessions" type="number" min="1" max="50" value="${esc(s.maxSessions)}">
+                        <label class="form-label" for="tsLineInterval">行间隔(ms)</label>
+                        <input class="form-control" id="tsLineInterval" type="number" min="0" max="5000" step="50" value="${esc(s.inputLineInterval != null ? s.inputLineInterval : 200)}">
                     </div>
                     <div class="terminal-settings-checks">
                         <label><input type="checkbox" id="tsCursorBlink"> 光标闪烁</label>
@@ -1289,7 +1367,7 @@
                         <label><input type="checkbox" id="tsConfirmClose"> 关闭已连接的标签前确认</label>
                         <label><input type="checkbox" id="tsShowGutter"> 显示时间戳与行号</label>
                     </div>
-                    <p class="terminal-settings-hint">回滚行数越大占用内存越多，修改对已打开的标签同样生效。</p>
+                    <p class="terminal-settings-hint">回滚行数越大占用内存越多，修改对已打开的标签同样生效。命令输入框逐行发送多行内容，行间隔用于等待远端处理上一行。</p>
                 </div>
                 <div class="terminal-settings-pane" data-pane="highlight" style="display:none">
                     <label class="terminal-settings-switch"><input type="checkbox" id="tsHlEnabled"> 启用关键词高亮</label>
@@ -1451,6 +1529,7 @@
                         cursorStyle: $('tsCursor').value,
                         rightClickAction: $('tsRightClick').value,
                         maxSessions: $('tsMaxSessions').value,
+                        inputLineInterval: $('tsLineInterval').value,
                         cursorBlink: $('tsCursorBlink').checked,
                         copyOnSelect: $('tsCopyOnSelect').checked,
                         confirmMultilinePaste: $('tsConfirmPaste').checked,

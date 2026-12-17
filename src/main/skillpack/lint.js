@@ -490,90 +490,6 @@ function lintScript(file, content) {
     return issues;
 }
 
-/** 包级一致性检查：检查项、##EXPORT、占位符 */
-function lintConsistency(manifest, files) {
-    const issues = [];
-    if (!manifest) return issues;
-    const scripts = (manifest.scripts || []).map(s => [s.file, String(files[s.file] || '')]);
-    const paramKeys = new Set((manifest.params || []).map(p => p.key));
-
-    // ##EXPORT key
-    for (const [file, content] of scripts) {
-        const re = /##EXPORT\s+key=([A-Za-z0-9_]+)/g;
-        let m;
-        while ((m = re.exec(content)) !== null) {
-            const key = m[1];
-            const line = content.slice(0, m.index).split('\n').length;
-            if (!/^[A-Z][A-Z0-9_]*$/.test(key) || key.startsWith('WX_')) {
-                issues.push({ level: 'error', file, line, rule: 'CS-EXPORT', message: `##EXPORT 的 key「${key}」不合法（大写字母、数字、下划线，不能以 WX_ 开头）` });
-            } else if (paramKeys.has(key)) {
-                issues.push({ level: 'error', file, line, rule: 'CS-EXPORT', message: `##EXPORT 的 key「${key}」与参数重名` });
-            }
-        }
-    }
-
-    // 检查项
-    if (manifest.mode === 'check') {
-        const declared = new Set((manifest.checks || []).map(c => c.id));
-        const used = new Map();
-        for (const [file, content] of scripts) {
-            const patterns = [
-                /##CHECK\s+id=([a-z0-9][a-z0-9._-]*)/g,
-                /(?:^|\n)\s*check\s+["']?([a-z0-9][a-z0-9._-]*)["']?\s/g
-            ];
-            for (const re of patterns) {
-                let m;
-                while ((m = re.exec(content)) !== null) {
-                    if (!used.has(m[1])) used.set(m[1], { file, line: content.slice(0, m.index + 1).split('\n').length });
-                }
-            }
-        }
-        for (const [id, at] of used) {
-            if (!declared.has(id)) {
-                issues.push({ level: 'warning', file: at.file, line: at.line, rule: 'CS-CHECK', message: `检查项「${id}」没有在 skill.yaml 的 checks 中声明，结果中会被标记为未声明` });
-            }
-        }
-        if (used.size > 0) {
-            for (const id of declared) {
-                if (!used.has(id)) {
-                    issues.push({ level: 'warning', file: 'skill.yaml', line: 0, rule: 'CS-CHECK', message: `检查项「${id}」在脚本中没有找到对应的输出（如果是动态生成的 id 可以忽略）` });
-                }
-            }
-        }
-    }
-
-    // prompt.md 中的参数占位符
-    const prompt = String(files[manifest.ai && manifest.ai.prompt] || '');
-    const re = /\{\{\s*param\.([A-Za-z0-9_]+)\s*\}\}/g;
-    let m;
-    while ((m = re.exec(prompt)) !== null) {
-        if (!paramKeys.has(m[1])) {
-            issues.push({ level: 'warning', file: manifest.ai.prompt, line: prompt.slice(0, m.index).split('\n').length, rule: 'CS-PLACEHOLDER', message: `提示词中的 {{param.${m[1]}}} 没有对应的参数` });
-        }
-    }
-    const secretKeys = (manifest.params || []).filter(p => p.type === 'secret').map(p => p.key);
-    for (const k of secretKeys) {
-        if (new RegExp(`\\{\\{\\s*param\\.${k}\\s*\\}\\}`).test(prompt)) {
-            issues.push({ level: 'error', file: manifest.ai.prompt, line: 0, rule: 'CS-SECRET', message: `提示词中不能引用口令参数 {{param.${k}}}` });
-        }
-    }
-    // 口令参数不能出现在命令行参数中
-    for (const [file, content] of scripts) {
-        content.split('\n').forEach((line, idx) => {
-            for (const k of secretKeys) {
-                const ref = new RegExp(`(-p|-a|--password[= ]|--pass[= ]|--auth[= ]|-P)\\s*["']?\\$\\{?${k}\\b`);
-                if (ref.test(line)) {
-                    issues.push({ level: 'error', file, line: idx + 1, rule: 'CS-SECRET', message: `口令参数 ${k} 不能放在命令行参数中，请用 MYSQL_PWD、REDISCLI_AUTH 等环境变量传递（规范 3.3）` });
-                }
-                if (new RegExp(`\\becho\\b.*\\$\\{?${k}\\b`).test(stripComment(line))) {
-                    issues.push({ level: 'error', file, line: idx + 1, rule: 'CS-SECRET', message: `不能输出口令参数 ${k}` });
-                }
-            }
-        });
-    }
-    return issues;
-}
-
 /** bash -n 语法检查；本机没有 bash 时返回 null */
 function bashSyntaxCheck(file, content) {
     let spawnSync;
@@ -597,7 +513,6 @@ function bashSyntaxCheck(file, content) {
 
 module.exports = {
     lintScript,
-    lintConsistency,
     bashSyntaxCheck,
     // 供测试
     _internal: { splitSegments, tokenize, resolveCommand, checkCommand, checkRedirects, isTempArg, stripComment, findWrapperFunctions, logicalLines, findTempVars }
